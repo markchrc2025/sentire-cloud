@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { db, type DBorTx } from "../db/client";
 import { billingStatements, checkoutSessions, creditNotes, organizations, payments, paywallEvents, sellerProfiles, webhookEvents, withholdings } from "../db/schema";
 import { inOrg, type OrgContext } from "../db/dal";
@@ -151,6 +151,7 @@ async function applyProviderEvent(providerName: string, evt: ProviderPaymentEven
     if (evt.type === "payment.paid") {
       const [cs] = await db().select().from(checkoutSessions).where(and(eq(checkoutSessions.provider, providerName), eq(checkoutSessions.providerRef, evt.providerRef)));
       if (!cs) throw new Error(`unknown checkout ${evt.providerRef}`);
+      if (!(evt.amountCentavos > 0)) throw new Error(`payment event for ${evt.providerRef} has no amount`);
       if (evt.amountCentavos !== cs.amountCentavos) log.warn({ expected: cs.amountCentavos, got: evt.amountCentavos }, "payment amount differs from checkout");
       await db().transaction(async (tx) => {
         await tx.update(checkoutSessions).set({ status: "PAID" }).where(eq(checkoutSessions.id, cs.id));
@@ -187,11 +188,16 @@ async function applyProviderEvent(providerName: string, evt: ProviderPaymentEven
 export async function confirmCheckout(sessionId: string): Promise<"PAID" | "PENDING" | "FAILED" | "EXPIRED" | "UNKNOWN"> {
   const [cs] = await db().select().from(checkoutSessions).where(eq(checkoutSessions.id, sessionId));
   if (!cs) return "UNKNOWN";
-  if (cs.status !== "PENDING" || !cs.providerRef) return cs.status;
+  if (!cs.providerRef) return cs.status;
+  if (cs.status !== "PENDING") {
+    // A checkout marked paid whose statement is still unsettled was applied wrongly once (a zero amount): ask again.
+    const [st] = await db().select({ status: billingStatements.status }).from(billingStatements).where(eq(billingStatements.id, cs.statementId));
+    if (cs.status !== "PAID" || !st || !["OPEN", "PARTIALLY_PAID"].includes(st.status)) return cs.status;
+  }
   const p = provider(cs.provider);
   if (!p.lookup) return cs.status;
   const evt = await p.lookup(cs.providerRef);
-  if (!evt) return "PENDING";
+  if (!evt) return cs.status === "PAID" ? "PAID" : "PENDING";
   const r = await applyProviderEvent(p.name, evt);
   if (!r.duplicate) log.info({ provider: p.name, session: cs.id }, "payment recorded by asking the provider (no webhook yet)");
   return "PAID";
@@ -200,7 +206,14 @@ export async function confirmCheckout(sessionId: string): Promise<"PAID" | "PEND
 /** Every minute: confirm checkouts of the last 24 hours that are still pending. */
 export async function reconcilePendingCheckouts() {
   const since = new Date(Date.now() - 24 * 3600 * 1000);
-  const rows = await db().select({ id: checkoutSessions.id }).from(checkoutSessions).where(and(eq(checkoutSessions.status, "PENDING"), isNotNull(checkoutSessions.providerRef), gt(checkoutSessions.createdAt, since))).limit(25);
+  const pending = await db().select({ id: checkoutSessions.id }).from(checkoutSessions).where(and(eq(checkoutSessions.status, "PENDING"), isNotNull(checkoutSessions.providerRef), gt(checkoutSessions.createdAt, since))).limit(25);
+  const unsettled = await db()
+    .select({ id: checkoutSessions.id })
+    .from(checkoutSessions)
+    .innerJoin(billingStatements, eq(billingStatements.id, checkoutSessions.statementId))
+    .where(and(eq(checkoutSessions.status, "PAID"), isNotNull(checkoutSessions.providerRef), gt(checkoutSessions.createdAt, since), inArray(billingStatements.status, ["OPEN", "PARTIALLY_PAID"])))
+    .limit(25);
+  const rows = [...pending, ...unsettled];
   let paid = 0;
   for (const r of rows) {
     try {

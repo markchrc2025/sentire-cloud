@@ -55,17 +55,14 @@ export const paymongoProvider: PaymentProvider = {
       data: { id: string; attributes: { type: string; data: { id: string; attributes: { payments?: { id: string; attributes: { amount: number; source?: { type?: string } } }[] } } } };
     };
     const a = evt.data.attributes;
-    const pay = a.data.attributes.payments?.[0];
-    const src = pay?.attributes.source?.type;
-    return {
-      eventId: evt.data.id,
-      type: a.type === "checkout_session.payment.paid" ? "payment.paid" : "other",
-      providerRef: a.data.id,
-      amountCentavos: pay?.attributes.amount ?? 0,
-      method: src === "gcash" ? "GCASH" : src === "paymaya" ? "MAYA" : "CARD",
-      paymentRef: pay?.id ?? a.data.id,
-      raw: evt,
-    };
+    if (a.type !== "checkout_session.payment.paid") {
+      return { eventId: evt.data.id, type: "other", providerRef: a.data.id, amountCentavos: 0, method: "CARD", paymentRef: a.data.id, raw: evt };
+    }
+    // The event says a checkout was paid. The amount and the payment id come from PayMongo's API, not from the
+    // event body: on staging the body carried no usable amount, and a payment of zero was recorded.
+    const paid = await paymongoProvider.lookup!(a.data.id);
+    if (!paid) throw new Error(`PayMongo says checkout ${a.data.id} is not paid yet`);
+    return { ...paid, eventId: evt.data.id, raw: evt };
   },
   async lookup(providerRef) {
     const res = await fetch(`${API}/checkout_sessions/${encodeURIComponent(providerRef)}`, { headers: { Authorization: auth() }, signal: AbortSignal.timeout(15000) });

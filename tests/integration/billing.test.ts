@@ -257,3 +257,37 @@ describe("checkout confirmation without a webhook", () => {
     }
   });
 });
+
+describe("PayMongo webhook", () => {
+  it("takes the amount from PayMongo's API when the event body has none, and never records a zero payment", async () => {
+    const { createHmac } = await import("node:crypto");
+    const { ctx, orgId, plan } = await setup();
+    const { statement } = await subscribe(ctx, { planId: await plan("solo"), cycle: "ANNUAL", method: "ONLINE" });
+    await startCheckout(ctx, statement.id);
+    await db().update(checkoutSessions).set({ provider: "paymongo", providerRef: "cs_hook_1" }).where(eq(checkoutSessions.statementId, statement.id));
+    process.env.PAYMONGO_SECRET_KEY = "sk_test_unit";
+    process.env.PAYMONGO_WEBHOOK_SECRET = "whsk_unit";
+    const body = JSON.stringify({ data: { id: "evt_hook_1", attributes: { type: "checkout_session.payment.paid", data: { id: "cs_hook_1", attributes: { payments: [{ id: "pay_hook_1" }] } } } } });
+    const t = Math.floor(Date.now() / 1000);
+    const sig = createHmac("sha256", "whsk_unit").update(`${t}.${body}`).digest("hex");
+    const headers = new Headers({ "paymongo-signature": `t=${t},te=${sig},li=` });
+    const realFetch = globalThis.fetch;
+    let apiPaid = false;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: { id: "cs_hook_1", attributes: { payments: apiPaid ? [{ id: "pay_hook_1", attributes: { amount: statement.totalCentavos, status: "paid", source: { type: "card" } } }] : [] } } }), { status: 200 })) as typeof fetch;
+    try {
+      await expect(handleWebhook("paymongo", headers, body)).rejects.toThrow(/not paid yet/);
+      expect(await db().select().from(payments)).toHaveLength(0);
+      apiPaid = true;
+      expect((await handleWebhook("paymongo", headers, body)).duplicate).toBe(false);
+      const [p] = await db().select().from(payments);
+      expect(p!.amountCentavos).toBe(statement.totalCentavos);
+      expect((await sub(orgId)).status).toBe("ACTIVE");
+      expect((await handleWebhook("paymongo", headers, body)).duplicate).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.PAYMONGO_SECRET_KEY;
+      delete process.env.PAYMONGO_WEBHOOK_SECRET;
+    }
+  });
+});
