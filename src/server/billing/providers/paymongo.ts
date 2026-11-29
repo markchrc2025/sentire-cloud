@@ -67,4 +67,23 @@ export const paymongoProvider: PaymentProvider = {
       raw: evt,
     };
   },
+  async lookup(providerRef) {
+    const res = await fetch(`${API}/checkout_sessions/${encodeURIComponent(providerRef)}`, { headers: { Authorization: auth() }, signal: AbortSignal.timeout(15000) });
+    const body = (await res.json()) as {
+      data?: { id: string; attributes: { payments?: { id: string; attributes: { amount: number; status?: string; source?: { type?: string } } }[] } };
+    };
+    if (!res.ok || !body.data) throw new Error(`PayMongo: checkout lookup failed (${res.status})`);
+    const pay = body.data.attributes.payments?.find((x) => x.attributes.status === "paid");
+    if (!pay) return null;
+    const src = pay.attributes.source?.type;
+    return {
+      eventId: `lookup:${pay.id}`,
+      type: "payment.paid",
+      providerRef: body.data.id,
+      amountCentavos: pay.attributes.amount,
+      method: src === "gcash" ? "GCASH" : src === "paymaya" ? "MAYA" : "CARD",
+      paymentRef: pay.id,
+      raw: { source: "lookup", checkout: body.data.id, payment: pay.id },
+    };
+  },
 };

@@ -4,7 +4,7 @@ import { db } from "@/server/db/client";
 import { billingStatements, checkoutSessions, dunningSteps, events, outboundEmails, payments, plans, statementLines, subscriptions, users, withholdings, sellerProfiles } from "@/server/db/schema";
 import { seedCatalog } from "@/server/billing/catalog";
 import { changePlan, quote, setCancelAtPeriodEnd, subscribe } from "@/server/billing/subscriptions";
-import { handleWebhook, issueCreditNote, recordBankTransfer, recordInvoiceNumber, startCheckout } from "@/server/billing/payments";
+import { confirmCheckout, handleWebhook, issueCreditNote, recordBankTransfer, recordInvoiceNumber, reconcilePendingCheckouts, startCheckout } from "@/server/billing/payments";
 import { billingDaily, closePeriods, issueRenewals, runDunning } from "@/server/billing/daily";
 import { testSignature } from "@/server/billing/providers/test";
 import { createOrganization } from "@/server/account/orgs";
@@ -225,5 +225,35 @@ describe("FR-20 credit notes", () => {
     const cn = await issueCreditNote("staff-1", { statementId: statement.id, amountCentavos: statement.totalCentavos, reason: "Launch waiver" });
     expect(cn.number).toMatch(/^SC-CN-\d{4}-000001$/);
     expect((await sub(orgId)).status).toBe("ACTIVE");
+  });
+});
+
+describe("checkout confirmation without a webhook", () => {
+  it("records a PayMongo payment found by lookup, once, even if the webhook arrives later", async () => {
+    const { ctx, orgId, plan } = await setup();
+    const { statement } = await subscribe(ctx, { planId: await plan("solo"), cycle: "ANNUAL", method: "ONLINE" });
+    await startCheckout(ctx, statement.id);
+    // Stand in for a PayMongo checkout: same row, PayMongo as the provider.
+    await db().update(checkoutSessions).set({ provider: "paymongo", providerRef: "cs_lookup_1" }).where(eq(checkoutSessions.statementId, statement.id));
+    const [cs] = await db().select().from(checkoutSessions).where(eq(checkoutSessions.statementId, statement.id));
+    process.env.PAYMONGO_SECRET_KEY = "sk_test_unit";
+    const realFetch = globalThis.fetch;
+    let paid = false;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: { id: "cs_lookup_1", attributes: { payments: paid ? [{ id: "pay_1", attributes: { amount: cs!.amountCentavos, status: "paid", source: { type: "card" } } }] : [] } } }), { status: 200 })) as typeof fetch;
+    try {
+      expect(await confirmCheckout(cs!.id)).toBe("PENDING");
+      expect((await sub(orgId)).status).toBe("PENDING");
+      paid = true;
+      expect(await reconcilePendingCheckouts()).toEqual({ checked: 1, paid: 1 });
+      expect((await sub(orgId)).status).toBe("ACTIVE");
+      expect(await confirmCheckout(cs!.id)).toBe("PAID");
+      expect(await db().select().from(payments)).toHaveLength(1);
+      const [st] = await db().select().from(billingStatements).where(eq(billingStatements.id, statement.id));
+      expect(st!.status).toBe("PAID");
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.PAYMONGO_SECRET_KEY;
+    }
   });
 });

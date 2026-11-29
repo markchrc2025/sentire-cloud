@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, sql } from "drizzle-orm";
 import { db, type DBorTx } from "../db/client";
 import { billingStatements, checkoutSessions, creditNotes, organizations, payments, paywallEvents, sellerProfiles, webhookEvents, withholdings } from "../db/schema";
 import { inOrg, type OrgContext } from "../db/dal";
@@ -12,6 +12,7 @@ import { publish } from "../hub/publish";
 import { sendMail } from "../mail/send";
 import { billingMails } from "./mails";
 import { provider } from "./providers";
+import type { ProviderPaymentEvent } from "./providers/types";
 import { BillingError, balance } from "./statements";
 import { activatedQueue, onStatementPaid } from "./subscriptions";
 import { billingHooks } from "./hooks";
@@ -139,12 +140,16 @@ export async function startCheckout(ctx: OrgContext, statementId: string, opts: 
 /** Provider webhook: verify, store once, apply once (UC-04 steps 5 to 6; 5b duplicates). */
 export async function handleWebhook(providerName: string, headers: Headers, rawBody: string) {
   const p = provider(providerName);
-  const evt = await p.parseWebhook(headers, rawBody);
-  const inserted = await db().insert(webhookEvents).values({ provider: p.name, eventId: evt.eventId, type: evt.type, payload: evt.raw as never }).onConflictDoNothing().returning();
+  return applyProviderEvent(p.name, await p.parseWebhook(headers, rawBody));
+}
+
+/** Store a verified provider event once and apply it once. A payment is also guarded by its own idempotency key. */
+async function applyProviderEvent(providerName: string, evt: ProviderPaymentEvent) {
+  const inserted = await db().insert(webhookEvents).values({ provider: providerName, eventId: evt.eventId, type: evt.type, payload: evt.raw as never }).onConflictDoNothing().returning();
   if (!inserted.length) return { duplicate: true };
   try {
     if (evt.type === "payment.paid") {
-      const [cs] = await db().select().from(checkoutSessions).where(and(eq(checkoutSessions.provider, p.name), eq(checkoutSessions.providerRef, evt.providerRef)));
+      const [cs] = await db().select().from(checkoutSessions).where(and(eq(checkoutSessions.provider, providerName), eq(checkoutSessions.providerRef, evt.providerRef)));
       if (!cs) throw new Error(`unknown checkout ${evt.providerRef}`);
       if (evt.amountCentavos !== cs.amountCentavos) log.warn({ expected: cs.amountCentavos, got: evt.amountCentavos }, "payment amount differs from checkout");
       await db().transaction(async (tx) => {
@@ -154,18 +159,18 @@ export async function handleWebhook(providerName: string, headers: Headers, rawB
             statementId: cs.statementId,
             amountCentavos: evt.amountCentavos,
             method: evt.method,
-            provider: p.name,
+            provider: providerName,
             providerRef: evt.paymentRef,
-            idempotencyKey: `${p.name}:${evt.paymentRef}`,
+            idempotencyKey: `${providerName}:${evt.paymentRef}`,
             withholding: cs.withholdingAtc && cs.withholdingCentavos ? { atc: cs.withholdingAtc, basisPoints: cs.withholdingBasisPoints!, amountCentavos: cs.withholdingCentavos } : null,
           },
           tx,
         );
       });
       await afterCommit();
-      if (cs.paywallFeature) await db().insert(paywallEvents).values({ organizationId: cs.organizationId, featureKey: cs.paywallFeature, userId: cs.createdBy, action: "PURCHASED" });
+      if (cs.paywallFeature && cs.status !== "PAID") await db().insert(paywallEvents).values({ organizationId: cs.organizationId, featureKey: cs.paywallFeature, userId: cs.createdBy, action: "PURCHASED" });
     } else if (evt.type === "payment.failed") {
-      await db().update(checkoutSessions).set({ status: "FAILED" }).where(and(eq(checkoutSessions.provider, p.name), eq(checkoutSessions.providerRef, evt.providerRef)));
+      await db().update(checkoutSessions).set({ status: "FAILED" }).where(and(eq(checkoutSessions.provider, providerName), eq(checkoutSessions.providerRef, evt.providerRef)));
     }
     await db().update(webhookEvents).set({ processedAt: new Date() }).where(eq(webhookEvents.id, inserted[0]!.id));
   } catch (e) {
@@ -173,6 +178,37 @@ export async function handleWebhook(providerName: string, headers: Headers, rawB
     throw e;
   }
   return { duplicate: false };
+}
+
+/**
+ * Ask the provider about a checkout that is still pending, and record the payment when it was paid.
+ * The webhook stays the main route; this covers a webhook that is late, lost or not set up.
+ */
+export async function confirmCheckout(sessionId: string): Promise<"PAID" | "PENDING" | "FAILED" | "EXPIRED" | "UNKNOWN"> {
+  const [cs] = await db().select().from(checkoutSessions).where(eq(checkoutSessions.id, sessionId));
+  if (!cs) return "UNKNOWN";
+  if (cs.status !== "PENDING" || !cs.providerRef) return cs.status;
+  const p = provider(cs.provider);
+  if (!p.lookup) return cs.status;
+  const evt = await p.lookup(cs.providerRef);
+  if (!evt) return "PENDING";
+  await applyProviderEvent(p.name, evt);
+  return "PAID";
+}
+
+/** Every minute: confirm checkouts of the last 24 hours that are still pending. */
+export async function reconcilePendingCheckouts() {
+  const since = new Date(Date.now() - 24 * 3600 * 1000);
+  const rows = await db().select({ id: checkoutSessions.id }).from(checkoutSessions).where(and(eq(checkoutSessions.status, "PENDING"), isNotNull(checkoutSessions.providerRef), gt(checkoutSessions.createdAt, since))).limit(25);
+  let paid = 0;
+  for (const r of rows) {
+    try {
+      if ((await confirmCheckout(r.id)) === "PAID") paid++;
+    } catch (e) {
+      log.warn({ session: r.id, err: (e as Error).message }, "checkout confirm failed");
+    }
+  }
+  return { checked: rows.length, paid };
 }
 
 /** FR-20: staff record a bank transfer (or cash) against a statement. */

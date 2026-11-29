@@ -30,4 +30,6 @@ export interface PaymentProvider {
   createCheckout(req: CheckoutRequest): Promise<CheckoutCreated>;
   /** Verify the webhook (signature, or a status lookup for providers without signatures). Throws when not genuine. */
   parseWebhook(headers: Headers, rawBody: string): Promise<ProviderPaymentEvent>;
+  /** Ask the provider whether this checkout was paid. Null while it is not. Covers a late or missing webhook. */
+  lookup?(providerRef: string): Promise<ProviderPaymentEvent | null>;
 }
