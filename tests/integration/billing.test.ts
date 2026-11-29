@@ -174,7 +174,8 @@ describe("UC-06 and UC-07 renewal and dunning", () => {
   it("reminds on days 0, 3 and 7, suspends on day 8, reactivates on payment", async () => {
     const { ctx, orgId } = await activeEndingIn(1);
     await issueRenewals();
-    const at = (d: number) => new Date(Date.now() + (1 + d) * 86_400_000 + 3600_000);
+    // Noon in Manila on the day, so the test gives the same result at any hour (it failed between 23:00 and midnight).
+    const at = (d: number) => new Date(`${addDays(manilaDate(), 1 + d)}T12:00:00+08:00`);
     await closePeriods(at(0));
     expect((await sub(orgId)).status).toBe("PAST_DUE");
     for (const d of [0, 3, 7]) await runDunning(at(d));
@@ -192,7 +193,8 @@ describe("UC-06 and UC-07 renewal and dunning", () => {
   it("cancels on day 30 when nothing is paid, and staff grace postpones suspension", async () => {
     const { orgId } = await activeEndingIn(1);
     await issueRenewals();
-    const at = (d: number) => new Date(Date.now() + (1 + d) * 86_400_000 + 3600_000);
+    // Noon in Manila on the day, so the test gives the same result at any hour (it failed between 23:00 and midnight).
+    const at = (d: number) => new Date(`${addDays(manilaDate(), 1 + d)}T12:00:00+08:00`);
     await closePeriods(at(0));
     await db().update(subscriptions).set({ graceUntil: manilaDate(at(10)) });
     await runDunning(at(8));
