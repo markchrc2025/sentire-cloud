@@ -1,26 +1,36 @@
 @import "tailwindcss";
 
-/* Sentire Designs tokens (shared with every Sentire app). */
+/* Sentire Cloud brand (approved 28 Nov 2026): navy ink, mint, gold. Logo theme from Sentire Designs. */
 :root {
   --sentire-ink: #123a4f;
-  --sentire-ink-muted: #4a6572;
+  --sentire-ink-deep: #0e2f40;
+  --sentire-ink-muted: #3e5a68;
+  --sentire-teal: #1f7a68;
   --sentire-mint: #9fd3c7;
+  --sentire-mint-soft: #e3f2ee;
   --sentire-gold: #e8b23b;
-  --sentire-surface: #ffffff;
-  --sentire-surface-muted: #f4f7f8;
-  --sentire-radius: 10px;
+  --sentire-surface: #fdfefe;
+  --sentire-surface-muted: #eef3f4;
+  --sentire-line: #d6e3e6;
+  --sentire-radius: 12px;
   --sentire-font: "Inter", Helvetica, Arial, sans-serif;
+  --sentire-display: "Space Grotesk", "Inter", Arial, sans-serif;
 }
 
 @theme inline {
   --color-ink: var(--sentire-ink);
+  --color-ink-deep: var(--sentire-ink-deep);
   --color-ink-muted: var(--sentire-ink-muted);
+  --color-teal: var(--sentire-teal);
   --color-mint: var(--sentire-mint);
+  --color-mint-soft: var(--sentire-mint-soft);
   --color-gold: var(--sentire-gold);
   --color-surface: var(--sentire-surface);
   --color-surface-muted: var(--sentire-surface-muted);
+  --color-line: var(--sentire-line);
   --radius-s: var(--sentire-radius);
   --font-sans: var(--sentire-font);
+  --font-display: var(--sentire-display);
 }
 
 body {
@@ -28,15 +38,28 @@ body {
   color: var(--sentire-ink);
   font-family: var(--sentire-font);
 }
+h1, h2, h3 { font-family: var(--sentire-display); letter-spacing: -0.01em; }
+.brand-word { font-family: "Instrument Sans", var(--sentire-font); letter-spacing: -0.02em; line-height: 1; }
+a { text-underline-offset: 3px; }
 
-.card { @apply rounded-s bg-surface p-5 shadow-sm ring-1 ring-black/5; }
-.btn { @apply inline-flex items-center justify-center rounded-s bg-ink px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50; }
-.btn-secondary { @apply inline-flex items-center justify-center rounded-s px-4 py-2 text-sm font-medium text-ink ring-1 ring-ink/20 hover:bg-surface-muted; }
-.btn-danger { @apply inline-flex items-center justify-center rounded-s bg-red-700 px-4 py-2 text-sm font-medium text-white hover:opacity-90; }
-.input { @apply w-full rounded-s border border-ink/20 bg-white px-3 py-2 text-sm outline-none focus:border-ink focus:ring-2 focus:ring-mint; }
+.card { @apply rounded-s border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(18,58,79,0.04)]; }
+.btn { @apply inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-white no-underline transition hover:bg-ink-deep disabled:opacity-50; }
+.btn-gold { @apply inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-lg bg-gold px-4 py-2 text-sm font-semibold text-ink no-underline transition hover:brightness-95 disabled:opacity-50; }
+.btn-secondary { @apply inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-lg border border-ink/25 bg-surface px-4 py-2 text-sm font-semibold text-ink no-underline transition hover:border-ink hover:bg-mint-soft; }
+.btn-danger { @apply inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:opacity-90; }
+.input { @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-sm outline-none focus:border-ink focus:ring-2 focus:ring-mint; }
 .label { @apply mb-1 block text-sm font-medium text-ink; }
 .muted { @apply text-ink-muted; }
-.badge { @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium; }
+.badge { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold; }
+.pill-ok { @apply bg-[#ddf0ea] text-[#14594c]; }
+.pill-warn { @apply bg-[#fbefd2] text-[#7a5410]; }
+.pill-bad { @apply bg-[#f9dedb] text-[#8a2a1f]; }
+.pill-idle { @apply bg-[#e8eef0] text-ink-muted; }
+.eyebrow { @apply text-xs font-bold uppercase tracking-[0.12em] text-teal; }
+.navlink { @apply flex min-h-10 items-center justify-between rounded-lg px-3 py-2 text-sm font-medium text-ink-muted no-underline hover:bg-surface-muted; }
+.navlink[aria-current="page"] { @apply bg-mint-soft font-bold text-ink; }
+.navlink-dark { @apply flex min-h-10 items-center rounded-lg px-3 py-2 text-sm font-medium text-[#bfd8d5] no-underline hover:bg-white/10; }
+.navlink-dark[aria-current="page"] { @apply bg-white/15 font-bold text-white; }
 table.data { @apply w-full text-left text-sm; }
-table.data th { @apply border-b border-ink/10 py-2 pr-4 font-medium text-ink-muted; }
-table.data td { @apply border-b border-ink/5 py-2 pr-4 align-top; }
+table.data th { @apply border-b border-line px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-ink-muted; }
+table.data td { @apply border-b border-line/60 px-3 py-3 align-top; }
