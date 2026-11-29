@@ -2,14 +2,30 @@ import { Brand } from "./Brand";
 
 export function AuthShell({ title, children, subtitle }: { title: string; subtitle?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6 py-10">
-      <Brand />
-      <div className="card mt-6">
-        <h1 className="text-xl font-semibold">{title}</h1>
-        {subtitle ? <div className="muted mt-1 text-sm">{subtitle}</div> : null}
-        <div className="mt-5">{children}</div>
-      </div>
-    </main>
+    <div className="grid min-h-screen lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <aside className="hidden flex-col justify-between bg-ink-deep p-10 text-white lg:flex">
+        <Brand onDark size={36} />
+        <div>
+          <p className="font-display text-3xl font-bold leading-tight">One account for every Sentire app</p>
+          <ul className="mt-6 space-y-3 text-[#bfd8d5]">
+            <li>One sign-in, protected by two-step sign-in</li>
+            <li>One bill for every app your company uses</li>
+            <li>Your team, with the right access for each person</li>
+          </ul>
+        </div>
+        <p className="text-sm text-[#bfd8d5]">Sentire Software, Marikina City</p>
+      </aside>
+      <main className="flex flex-col justify-center px-6 py-10">
+        <div className="mx-auto w-full max-w-md">
+          <div className="lg:hidden"><Brand /></div>
+          <div className="card mt-6 p-7 lg:mt-0">
+            <h1 className="text-2xl font-bold">{title}</h1>
+            {subtitle ? <div className="muted mt-1 text-sm">{subtitle}</div> : null}
+            <div className="mt-6">{children}</div>
+          </div>
+        </div>
+      </main>
+    </div>
   );
 }
 
