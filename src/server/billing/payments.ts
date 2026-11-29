@@ -192,7 +192,8 @@ export async function confirmCheckout(sessionId: string): Promise<"PAID" | "PEND
   if (!p.lookup) return cs.status;
   const evt = await p.lookup(cs.providerRef);
   if (!evt) return "PENDING";
-  await applyProviderEvent(p.name, evt);
+  const r = await applyProviderEvent(p.name, evt);
+  if (!r.duplicate) log.info({ provider: p.name, session: cs.id }, "payment recorded by asking the provider (no webhook yet)");
   return "PAID";
 }
 

@@ -11,6 +11,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   const raw = await req.text();
   try {
     const r = await handleWebhook(provider, req.headers, raw);
+    log.info({ provider, duplicate: r.duplicate }, "webhook accepted");
     return Response.json({ ok: true, duplicate: r.duplicate });
   } catch (e) {
     log.warn({ provider, err: (e as Error).message }, "webhook refused");
