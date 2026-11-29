@@ -7,7 +7,7 @@ import { manilaDate } from "@/lib/time";
 
 const STATE: Record<string, "ACTIVE" | "READ_ONLY" | "OFF"> = { PENDING: "OFF", ACTIVE: "ACTIVE", PAST_DUE: "ACTIVE", SUSPENDED: "READ_ONLY", CANCELLED: "OFF", EXPIRED: "OFF" };
 
-const LIMIT_KEYS: Record<string, string> = { users: "users", companies: "companies", branches: "branches", invoicesPerMonth: "invoices_per_month" };
+const LIMIT_KEYS: Record<string, string> = { users: "users", companies: "companies", branches: "branches", invoicesPerMonth: "invoices_per_month", storageGbPerMailbox: "storage_gb_per_mailbox" };
 
 export interface Computed {
   state: "ACTIVE" | "READ_ONLY" | "OFF";
@@ -36,6 +36,11 @@ export async function computeEntitlement(organizationId: string, appId: string, 
     out.subscriptionId = live.sub.id;
     out.periodEnd = live.sub.currentPeriodEnd;
     for (const [k, v] of Object.entries(live.plan.limits ?? {})) if (LIMIT_KEYS[k]) out.limits[LIMIT_KEYS[k]!] = { value: v ?? null, mode: "HARD" };
+    // Per-unit plans: the number bought is the limit (for example mailboxes).
+    if (live.plan.unitName) {
+      const [planItem] = await tx.select().from(subscriptionItems).where(and(eq(subscriptionItems.subscriptionId, live.sub.id), eq(subscriptionItems.kind, "PLAN"), eq(subscriptionItems.active, true)));
+      out.limits[live.plan.unitPlural ?? `${live.plan.unitName}s`] = { value: planItem?.quantity ?? 1, mode: "HARD" };
+    }
     const items = await tx
       .select({ addOn: addOns })
       .from(subscriptionItems)

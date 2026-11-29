@@ -18,6 +18,10 @@ export interface UnlockOption {
   name: string;
   priceCentavos: number;
   cycle: "ANNUAL" | "MONTHLY";
+  /** Per-unit plans: the price is for each unit (for example "mailbox"). */
+  unitName?: string | null;
+  /** The organization is already on this plan and needs more units, not another plan. */
+  moreUnits?: boolean;
 }
 
 /**
@@ -46,7 +50,17 @@ export async function cheapestUnlock(organizationId: string, appId: string, feat
       const [pl] = await db().select().from(plans).where(and(eq(plans.id, g.planId), eq(plans.onSale, true)));
       if (!pl || (live && pl.rank <= live.plan.rank)) continue;
       const p = await priceFor({ planId: pl.id }, "ANNUAL");
-      if (p) options.push({ kind: "PLAN", id: pl.id, code: pl.code, name: pl.name, priceCentavos: p.amountCentavos, cycle: "ANNUAL" });
+      if (p) options.push({ kind: "PLAN", id: pl.id, code: pl.code, name: pl.name, priceCentavos: p.amountCentavos, cycle: "ANNUAL", unitName: pl.unitName });
+    }
+  }
+  // A per-unit limit (for example "mailboxes"): more units on the current plan, or the cheapest plan sold per unit.
+  if (!grants.length && product) {
+    const unitPlans = (await db().select().from(plans).where(and(eq(plans.productId, product.id), eq(plans.onSale, true))).orderBy(plans.rank)).filter((pl) => pl.unitName && (pl.unitPlural ?? `${pl.unitName}s`) === featureKey);
+    const pl = unitPlans.find((x) => x.id === live?.plan.id) ?? (live ? undefined : unitPlans[0]);
+    if (pl) {
+      const cycle = live?.sub.cycle ?? "MONTHLY";
+      const p = (await priceFor({ planId: pl.id }, cycle)) ?? (await priceFor({ planId: pl.id }, "ANNUAL"));
+      if (p) return { kind: "PLAN", id: pl.id, code: pl.code, name: pl.name, priceCentavos: p.amountCentavos, cycle: p.cycle as "ANNUAL" | "MONTHLY", unitName: pl.unitName, moreUnits: !!live };
     }
   }
   // Plan limits (users, branches, invoices a month): the next plan with a higher or unlimited limit.
@@ -75,7 +89,7 @@ export async function cheapestUnlock(organizationId: string, appId: string, feat
 export async function featureInfo(key: string) {
   const [f] = await db().select().from(features).where(eq(features.key, key));
   if (f) return { key, name: f.name, benefit: f.benefit };
-  const names: Record<string, string> = { users: "More users", branches: "More branches", companies: "More companies", invoices_per_month: "More invoices a month" };
+  const names: Record<string, string> = { mailboxes: "More mailboxes", users: "More users", branches: "More branches", companies: "More companies", invoices_per_month: "More invoices a month" };
   return { key, name: names[key] ?? key, benefit: "Raise the limit of your plan." };
 }
 
@@ -83,7 +97,7 @@ export async function featureInfo(key: string) {
 export async function upgradeCard(organizationId: string, appId: string, featureKey: string) {
   const info = await featureInfo(featureKey);
   const option = await cheapestUnlock(organizationId, appId, featureKey);
-  return { feature: info, option, priceText: option ? `${formatPHP(option.priceCentavos)} ${option.cycle === "ANNUAL" ? "a year" : "a month"}` : null };
+  return { feature: info, option, priceText: option ? `${formatPHP(option.priceCentavos)} ${option.cycle === "ANNUAL" ? "a year" : "a month"}${option.unitName ? ` for each ${option.unitName}` : ""}` : null };
 }
 
 export function upgradeUrl(organizationId: string, featureKey: string, returnUrl: string, appId?: string) {

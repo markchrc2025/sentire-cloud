@@ -6,7 +6,7 @@ import { requireStaff } from "@/server/admin/staff";
 import { parsePHP } from "@/lib/money";
 import { issueCreditNote, recordBankTransfer, recordInvoiceNumber, recordRefund, voidStatement } from "@/server/billing/payments";
 import { reviewCertificate } from "@/server/billing/withholding";
-import { addOverride, addPriceVersion, extendGrace, removeOverride, rotateSecret, setAddOnOnSale, setPlatformRole, updateApp, updateSeller } from "@/server/admin/actions-core";
+import { addOverride, addPriceVersion, extendGrace, removeOverride, rotateSecret, setAddOnOnSale, setProductOnSale, setPlatformRole, updateApp, updateSeller } from "@/server/admin/actions-core";
 import { resend } from "@/server/hub/deliver";
 import { deleted, exportReady, markReady } from "@/server/hosting/instances";
 import { db } from "@/server/db/client";
@@ -102,6 +102,7 @@ export async function catalogAction(fd: FormData) {
         validFrom: String(fd.get("validFrom")),
       }),
     );
+  if (op === "product-sale") return run("/admin/catalog", "Saved.", () => setProductOnSale(s.user.id, String(fd.get("productId")), fd.get("onSale") === "1"));
   if (op === "addon-sale") return run("/admin/catalog", "Saved.", () => setAddOnOnSale(s.user.id, String(fd.get("addOnId")), fd.get("onSale") === "1"));
 }
 

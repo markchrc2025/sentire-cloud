@@ -14,6 +14,7 @@ export default async function Catalog({ searchParams }: { searchParams: SP }) {
   const pr = await db().select().from(prices).orderBy(prices.validFrom);
   const ao = await db().select().from(addOns);
   const gr = await db().select().from(featureGrants);
+  const prods = await db().select().from(products).orderBy(products.name);
   return (
     <div className="space-y-6">
       <Messages sp={await searchParams} />
@@ -31,10 +32,20 @@ export default async function Catalog({ searchParams }: { searchParams: SP }) {
         <div><button className="btn">Save seller</button></div>
       </form>
       <section className="card">
+        <h2 className="font-semibold">Products</h2>
+        <p className="muted text-sm">Off sale means nobody new can subscribe. Organizations that already pay keep their subscription.</p>
+        {prods.map((p) => (
+          <div key={p.id} className="mt-2 text-sm">
+            <strong>{p.name}</strong> ({p.code}) · {p.onSale ? "on sale" : "not on sale"}{p.freeWithoutSubscription ? " · free limits without a subscription" : ""}
+            <form action={catalogAction} className="ml-2 inline"><input type="hidden" name="op" value="product-sale" /><input type="hidden" name="productId" value={p.id} /><input type="hidden" name="onSale" value={p.onSale ? "0" : "1"} /><button className="underline">{p.onSale ? "Take off sale" : "Put on sale"}</button></form>
+          </div>
+        ))}
+      </section>
+      <section className="card">
         <h2 className="font-semibold">Plans and prices</h2>
         <table className="data mt-2"><thead><tr><th>Plan</th><th>Limits</th><th>Prices</th></tr></thead><tbody>
           {ps.map(({ plan, product }) => (
-            <tr key={plan.id}><td>{product.name} {plan.name}</td><td className="text-xs">{JSON.stringify(plan.limits)}</td>
+            <tr key={plan.id}><td>{product.name} {plan.name}{plan.unitName ? ` (for each ${plan.unitName}${plan.minMonthlyUnits ? `, monthly from ${plan.minMonthlyUnits}` : ""})` : ""}</td><td className="text-xs">{JSON.stringify(plan.limits)}</td>
               <td className="text-xs">{pr.filter((p) => p.planId === plan.id).map((p) => <div key={p.id}>{p.cycle} {formatPHP(p.amountCentavos)} + setup {formatPHP(p.setupFeeCentavos)} from {p.validFrom}{p.validTo ? ` to ${p.validTo}` : ""}</div>)}</td></tr>
           ))}
         </tbody></table>

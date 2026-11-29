@@ -5,7 +5,10 @@ import { db } from "@/server/db/client";
 import { apps, checkoutSessions, deliveries, entitlements, events, outboundEmails, plans, prices, addOns, subscriptions, upgradeRequests, users, billingStatements } from "@/server/db/schema";
 import { wire } from "@/server/wire";
 import { seedCatalog } from "@/server/billing/catalog";
-import { subscribe } from "@/server/billing/subscriptions";
+import { changeQuantity, planQuantity, quote, subscribe } from "@/server/billing/subscriptions";
+import { launcherExtras } from "@/server/account/launcher";
+import { allowedApps } from "@/server/account/orgs";
+import { statementLines, products } from "@/server/db/schema";
 import { handleWebhook, startCheckout } from "@/server/billing/payments";
 import { testSignature } from "@/server/billing/providers/test";
 import { closePeriods, issueRenewals, runDunning } from "@/server/billing/daily";
@@ -201,3 +204,90 @@ describe("staff overrides", () => {
 });
 
 export { entitlements };
+
+describe("MailTide: free without a subscription, Starter priced per mailbox (owner decisions of 28 Nov 2026)", () => {
+  it("is registered as an app, shows as Free with plans to see, and the sign-in gate does not close it", async () => {
+    const { orgId } = await setup();
+    const [mail] = await db().select().from(apps).where(eq(apps.appId, "mail"));
+    expect(mail!.name).toBe("MailTide");
+    const card = (await launcherExtras(orgId)).mail!;
+    expect(card.label).toMatch(/^Free plan/);
+    expect(card.open).toBe(false); // not connected to Sentire Cloud sign-in yet
+    expect(card.cta!.href).toBe("/org/billing/subscribe?product=mail");
+    expect(await getEntitlement(orgId, "mail")).toBeNull();
+    // Off sale: still free, nothing to buy.
+    await db().update(products).set({ onSale: false }).where(eq(products.code, "mail"));
+    expect((await launcherExtras(orgId)).mail).toEqual({ label: "Free plan.", open: false });
+  });
+
+  it("gives Owners of existing organizations access when the app is registered later", async () => {
+    const { orgId, userId } = await setup();
+    expect(await allowedApps(userId, orgId)).toEqual(["ledger"]);
+    await db().delete(apps).where(eq(apps.appId, "mail"));
+    const { ensureRegistry } = await import("@/server/account/registry");
+    await ensureRegistry();
+    expect((await allowedApps(userId, orgId)).sort()).toEqual(["ledger", "mail"]);
+  });
+
+  it("prices each mailbox, with a minimum of 3 on monthly billing and none on yearly", async () => {
+    const { plan } = await setup();
+    const starter = await plan("starter");
+    await expect(quote(starter, "MONTHLY", [], 2)).rejects.toThrow(/Monthly billing starts at 3 mailboxes \(PHP 297\.00 a month\)/);
+    await expect(quote(starter, "MONTHLY", [], 2.5)).rejects.toThrow(/how many mailboxes/);
+    expect((await quote(starter, "MONTHLY", [], 3)).total).toBe(29700);
+    const yearly = await quote(starter, "ANNUAL", [], 1);
+    expect(yearly.total).toBe(99000);
+    expect(yearly.lines.map((l) => [l.kind, l.quantity, l.unitCentavos])).toEqual([["PLAN", 1, 99000]]);
+  });
+
+  it("sets the mailbox limit from the number paid for; more start when paid, fewer at renewal", async () => {
+    const { ctx, orgId, plan } = await setup();
+    const { statement, subscription } = await subscribe(ctx, { planId: await plan("starter"), cycle: "MONTHLY", quantity: 5, method: "ONLINE" });
+    expect(statement.totalCentavos).toBe(5 * 9900);
+    await pay(statement.id, ctx);
+    let e = (await getEntitlement(orgId, "mail"))!;
+    expect(e.state).toBe("ACTIVE");
+    expect(e.planCode).toBe("starter");
+    expect(e.limits.mailboxes).toEqual({ value: 5, mode: "HARD" });
+    expect(e.limits.storage_gb_per_mailbox).toEqual({ value: 10, mode: "HARD" });
+    expect(e.features.map((f) => f.key)).toEqual(["mail.own_domain", "mail.shared_mailboxes"]);
+    expect((await launcherExtras(orgId)).mail!.label).toMatch(/Setting up|Starter plan, active/);
+
+    // 3 more: a prorated statement for the full period on day one; nothing changes until it is paid.
+    const more = await changeQuantity(ctx, subscription.id, 8);
+    if (more.mode !== "more") throw new Error("expected a statement");
+    const [line] = await db().select().from(statementLines).where(eq(statementLines.statementId, more.statement.id));
+    expect([line!.kind, line!.quantity, line!.unitCentavos]).toEqual(["PLAN", 3, 9900]);
+    expect(more.statement.totalCentavos).toBe(3 * 9900);
+    expect(await planQuantity(subscription.id)).toBe(5);
+    await pay(more.statement.id, ctx);
+    expect(await planQuantity(subscription.id)).toBe(8);
+    e = (await getEntitlement(orgId, "mail"))!;
+    expect(e.limits.mailboxes!.value).toBe(8);
+
+    // Fewer: not below the monthly minimum, and only from the next period.
+    await expect(changeQuantity(ctx, subscription.id, 2)).rejects.toThrow(/Monthly billing starts at 3/);
+    expect((await changeQuantity(ctx, subscription.id, 4)).mode).toBe("scheduled");
+    expect(await planQuantity(subscription.id)).toBe(8);
+    const [sub] = await db().select().from(subscriptions).where(eq(subscriptions.id, subscription.id));
+    const soon = new Date(`${addDays(sub!.currentPeriodEnd!, -3)}T04:00:00Z`);
+    expect(await issueRenewals(soon)).toBe(1);
+    const [renewal] = await db().select().from(billingStatements).where(and(eq(billingStatements.subscriptionId, subscription.id), eq(billingStatements.kind, "RENEWAL")));
+    expect(renewal!.totalCentavos).toBe(4 * 9900);
+    await pay(renewal!.id, ctx);
+    await closePeriods(new Date(`${sub!.currentPeriodEnd!}T04:00:00Z`));
+    expect(await planQuantity(subscription.id)).toBe(4);
+    expect((await getEntitlement(orgId, "mail"))!.limits.mailboxes!.value).toBe(4);
+    const [after] = await db().select().from(subscriptions).where(eq(subscriptions.id, subscription.id));
+    expect(after!.scheduledQuantity).toBeNull();
+  });
+
+  it("answers the paywall for mail features and for more mailboxes", async () => {
+    const { ctx, orgId, plan } = await setup();
+    expect(await cheapestUnlock(orgId, "mail", "mail.own_domain")).toMatchObject({ kind: "PLAN", code: "starter", priceCentavos: 99000, cycle: "ANNUAL", unitName: "mailbox" });
+    expect(await cheapestUnlock(orgId, "mail", "mailboxes")).toMatchObject({ kind: "PLAN", code: "starter", priceCentavos: 9900, cycle: "MONTHLY", moreUnits: false });
+    const { statement } = await subscribe(ctx, { planId: await plan("starter"), cycle: "ANNUAL", quantity: 1, method: "ONLINE" });
+    await pay(statement.id, ctx);
+    expect(await cheapestUnlock(orgId, "mail", "mailboxes")).toMatchObject({ code: "starter", priceCentavos: 99000, cycle: "ANNUAL", moreUnits: true });
+  });
+});

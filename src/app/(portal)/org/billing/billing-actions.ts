@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { requireOrg } from "@/server/http/session";
 import { BillingError } from "@/server/billing/statements";
 import { ForbiddenError } from "@/server/account/orgs";
-import { changePlan, setAddOns, setCancelAtPeriodEnd, subscribe } from "@/server/billing/subscriptions";
+import { changePlan, changeQuantity, setAddOns, setCancelAtPeriodEnd, subscribe } from "@/server/billing/subscriptions";
 import { startCheckout } from "@/server/billing/payments";
 import { uploadCertificate } from "@/server/billing/withholding";
 
@@ -22,7 +22,7 @@ export async function subscribeAction(fd: FormData) {
   const method = fd.get("method") === "BANK_TRANSFER" ? "BANK_TRANSFER" : "ONLINE";
   let statementId: string;
   try {
-    const r = await subscribe(ctx, { planId: String(fd.get("planId")), cycle: fd.get("cycle") === "MONTHLY" ? "MONTHLY" : "ANNUAL", addOnIds: fd.getAll("addOns").map(String), method });
+    const r = await subscribe(ctx, { planId: String(fd.get("planId")), cycle: fd.get("cycle") === "MONTHLY" ? "MONTHLY" : "ANNUAL", addOnIds: fd.getAll("addOns").map(String), quantity: fd.get("quantity") ? Number(fd.get("quantity")) : 1, method });
     statementId = r.statement.id;
   } catch (e) {
     return go("/org/billing/subscribe", { error: msg(e), product: String(fd.get("product") ?? "ledger") });
@@ -50,6 +50,21 @@ export async function changePlanAction(fd: FormData) {
   try {
     const r = await changePlan(ctx, String(fd.get("subscriptionId")), { planId: String(fd.get("planId")), cycle: fd.get("cycle") === "MONTHLY" ? "MONTHLY" : fd.get("cycle") === "ANNUAL" ? "ANNUAL" : undefined });
     to = r.mode === "upgrade" ? `/org/billing/statements/${r.statement!.id}?pay=1` : `/org/billing?ok=${encodeURIComponent(`The new plan starts on ${r.on}.`)}`;
+  } catch (e) {
+    return go("/org/billing", { error: msg(e) });
+  }
+  redirect(to);
+}
+
+export async function changeQuantityAction(fd: FormData) {
+  const { ctx } = await requireOrg();
+  let to: string;
+  try {
+    const r = await changeQuantity(ctx, String(fd.get("subscriptionId")), Number(fd.get("quantity")));
+    to =
+      r.mode === "more" && r.statement.status !== "PAID"
+        ? `/org/billing/statements/${r.statement.id}?pay=1`
+        : `/org/billing?ok=${encodeURIComponent(r.mode === "scheduled" ? `The lower number starts on ${r.on}. Until then nothing changes.` : r.mode === "same" ? "No change." : "Done.")}`;
   } catch (e) {
     return go("/org/billing", { error: msg(e) });
   }

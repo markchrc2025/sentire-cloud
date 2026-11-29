@@ -4,7 +4,7 @@ import { createdAt, id, ts, updatedAt } from "./common";
 /** App registry (FR-27). Each Sentire app, its OIDC client and contracts. */
 export const apps = pgTable("apps", {
   id: id(),
-  appId: text().notNull().unique(), // ledger, payroll, projects, helpdesk, lms, pms, test
+  appId: text().notNull().unique(), // ledger, mail, payroll, projects, helpdesk, lms, pms, test
   name: text().notNull(),
   engine: text({ enum: ["PYTHON_FRAMEWORK", "TYPESCRIPT_KIT"] }).notNull(),
   baseUrl: text().notNull(),
