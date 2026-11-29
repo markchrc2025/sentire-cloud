@@ -35,8 +35,12 @@ export default async function Upgrade({ searchParams }: { searchParams: SP }) {
         ) : canBuy ? (
           <form action={buyUpgradeAction} className="mt-4">
             {Object.entries({ org: orgId, feature, app: appId, return: ret }).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
-            <p className="text-sm">Unlocked by <strong>{card.option.name}</strong> ({card.option.kind === "PLAN" ? "plan" : "add-on"}), {card.priceText}. You pay only for the time left in your current period.</p>
-            <button className="btn mt-4">Upgrade</button>
+            {card.option.moreUnits ? (
+              <p className="text-sm">Your <strong>{card.option.name}</strong> plan is priced at {card.priceText}. Add as many as you need; you pay only for the time left in your current period.</p>
+            ) : (
+              <p className="text-sm">Unlocked by <strong>{card.option.name}</strong> ({card.option.kind === "PLAN" ? "plan" : "add-on"}), {card.priceText}. You pay only for the time left in your current period.</p>
+            )}
+            <button className="btn mt-4">{card.option.moreUnits ? "Add more" : "Upgrade"}</button>
             {ret ? <a className="btn-secondary ml-2 mt-4" href={ret}>Not now</a> : null}
           </form>
         ) : (

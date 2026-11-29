@@ -15,6 +15,47 @@ export const LEDGER_PLANS: { code: string; name: string; rank: number; monthly: 
   { code: "enterprise", name: "Enterprise", rank: 40, monthly: 2499000, setup: 7500000, limits: { users: null, companies: null, branches: null, invoicesPerMonth: null }, summary: "No limits on users, companies, branches or invoices. From this price; dedicated hosting on request." },
 ];
 
+/**
+ * MailTide (owner decisions of 28 Nov 2026): one paid plan, priced per mailbox, monthly or yearly (yearly = 10 months).
+ * Monthly billing starts at 3 mailboxes. With no subscription MailTide runs on its free limits, so nothing free is sold here.
+ * Storage per mailbox is still to be confirmed against the mail server's free disk.
+ */
+export const MAIL_STARTER = {
+  code: "starter",
+  name: "Starter",
+  rank: 10,
+  monthly: 9900,
+  annual: 99000,
+  minMonthlyUnits: 3,
+  limits: { storageGbPerMailbox: 10 } as PlanLimits,
+  summary: "Email on your own domain. 10 GB for each mailbox, aliases, calendar, contacts and shared mailboxes.",
+  features: [
+    { key: "mail.own_domain", name: "Your own domain", benefit: "Use email addresses on your company's own domain." },
+    { key: "mail.shared_mailboxes", name: "Shared mailboxes", benefit: "Team inboxes such as support@ that several people read and answer from." },
+  ],
+};
+
+async function seedMail(sellerId: string) {
+  await db()
+    .insert(products)
+    .values({ code: "mail", name: "MailTide", appId: "mail", sellerProfileId: sellerId, freeWithoutSubscription: true, description: "Business email on your own domain, with calendar and contacts." })
+    .onConflictDoNothing();
+  const [mail] = await db().select().from(products).where(eq(products.code, "mail"));
+  for (const f of MAIL_STARTER.features) await db().insert(features).values({ ...f, productCode: "mail" }).onConflictDoNothing();
+  const existing = await db().select().from(plans).where(and(eq(plans.productId, mail!.id), eq(plans.code, MAIL_STARTER.code)));
+  if (existing.length) return;
+  const m = MAIL_STARTER;
+  const [plan] = await db()
+    .insert(plans)
+    .values({ productId: mail!.id, code: m.code, name: m.name, rank: m.rank, limits: m.limits, summary: m.summary, unitName: "mailbox", unitPlural: "mailboxes", minMonthlyUnits: m.minMonthlyUnits })
+    .returning();
+  await db().insert(prices).values([
+    { planId: plan!.id, cycle: "MONTHLY", amountCentavos: m.monthly, setupFeeCentavos: 0, validFrom: "2026-11-01" },
+    { planId: plan!.id, cycle: "ANNUAL", amountCentavos: m.annual, setupFeeCentavos: 0, validFrom: "2026-11-01" },
+  ]);
+  for (const f of m.features) await db().insert(featureGrants).values({ featureKey: f.key, planId: plan!.id });
+}
+
 export async function seedCatalog() {
   await db()
     .insert(sellerProfiles)
@@ -32,6 +73,7 @@ export async function seedCatalog() {
     const [plan] = await db().insert(plans).values({ productId: ledger!.id, code: p.code, name: p.name, rank: p.rank, limits: p.limits, summary: p.summary, pilotDays: 14 }).returning();
     await db().insert(prices).values({ planId: plan!.id, cycle: "ANNUAL", amountCentavos: p.monthly * 12, setupFeeCentavos: p.setup, validFrom: "2026-11-01" });
   }
+  await seedMail(seller!.id);
   await db()
     .insert(features)
     .values({ key: "ai.assistant", name: "AI assistant", benefit: "Ask questions about your data and let AI read documents for you.", productCode: null, limitUnit: "requests a month" })

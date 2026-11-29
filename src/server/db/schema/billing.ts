@@ -30,6 +30,8 @@ export const products = pgTable("products", {
   appId: text().notNull(),
   sellerProfileId: text().notNull().references(() => sellerProfiles.id),
   onSale: boolean().notNull().default(true),
+  /** The app works on free limits with no subscription (MailTide, owner decision 28 Nov 2026). Sign-in is not blocked when nothing is paid. */
+  freeWithoutSubscription: boolean().notNull().default(false),
   description: text(),
   createdAt: createdAt(),
 });
@@ -55,6 +57,11 @@ export const plans = pgTable(
     onSale: boolean().notNull().default(true),
     summary: text(),
     pilotDays: integer(),
+    /** Priced per unit (for example per mailbox): the price is multiplied by the quantity bought. Null = one flat price. */
+    unitName: text(),
+    unitPlural: text(),
+    /** Smallest quantity on monthly billing (keeps the fixed card fee small against the payment). */
+    minMonthlyUnits: integer(),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex().on(t.productId, t.code)],
@@ -138,6 +145,8 @@ export const subscriptions = pgTable(
     scheduledPlanId: text(),
     scheduledCycle: text({ enum: ["MONTHLY", "ANNUAL"] }),
     scheduledAddOnIds: jsonb().$type<string[]>(),
+    /** Fewer units from the next period (per-unit plans). */
+    scheduledQuantity: integer(),
     pastDueSince: date(),
     graceUntil: date(),
     suspendedAt: ts(),

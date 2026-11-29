@@ -33,6 +33,7 @@ export async function buyUpgradeAction(fd: FormData) {
     if (card.option.kind === "PLAN") redirect(`/org/billing/subscribe?product=${product?.code ?? "ledger"}&plan=${card.option.code}`);
     return back(fd, { error: "Your organization needs an active subscription first." });
   }
+  if (card.option.moreUnits) redirect(`/org/billing?ok=${encodeURIComponent(`Set the number of ${feature} you need under ${product?.name ?? "your subscription"}.`)}`);
   let url: string;
   try {
     let statementId: string | null = null;

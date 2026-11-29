@@ -41,27 +41,51 @@ async function addOnRows(ids: string[], productId: string, planRank: number, tx:
   return rows;
 }
 
+export const MAX_UNITS = 500;
+
+/** Per-unit plans (for example per mailbox): the quantity must be a whole number, and monthly billing has a minimum. */
+export function checkQuantity(plan: { name: string; unitName: string | null; unitPlural: string | null; minMonthlyUnits: number | null }, cycle: Cycle, quantity: number, monthlyUnitCentavos?: number) {
+  if (!plan.unitName) return 1;
+  const plural = plan.unitPlural ?? `${plan.unitName}s`;
+  if (!Number.isInteger(quantity) || quantity < 1) throw new BillingError(`Enter how many ${plural} you need.`);
+  if (quantity > MAX_UNITS) throw new BillingError(`For more than ${MAX_UNITS} ${plural}, contact Sentire.`);
+  if (cycle === "MONTHLY" && plan.minMonthlyUnits && quantity < plan.minMonthlyUnits)
+    throw new BillingError(`Monthly billing starts at ${plan.minMonthlyUnits} ${plural}${monthlyUnitCentavos ? ` (${formatPHP(monthlyUnitCentavos * plan.minMonthlyUnits)} a month)` : ""}. Choose yearly billing for fewer.`);
+  return quantity;
+}
+
+function units(plan: { unitName: string | null; unitPlural: string | null }, n: number) {
+  return `${n} ${n === 1 ? plan.unitName : (plan.unitPlural ?? `${plan.unitName}s`)}`;
+}
+
+/** How many units the subscription has now (1 for flat plans). */
+export async function planQuantity(subscriptionId: string, tx: DBorTx = db()) {
+  const [i] = await tx.select().from(subscriptionItems).where(and(eq(subscriptionItems.subscriptionId, subscriptionId), eq(subscriptionItems.kind, "PLAN"), eq(subscriptionItems.active, true)));
+  return i?.quantity ?? 1;
+}
+
 /** Lines for the first statement: setup fee, first period of the plan and add-ons (UC-04 step 2). */
-export async function quote(planId: string, cycle: Cycle, addOnIds: string[] = []) {
+export async function quote(planId: string, cycle: Cycle, addOnIds: string[] = [], quantity = 1) {
   const { plan, product } = await planAndProduct(planId);
   if (!plan.onSale || !product.onSale) throw new BillingError("This plan is not on sale.");
   const price = await priceFor({ planId }, cycle);
   if (!price) throw new BillingError(`${plan.name} is not sold ${cycle === "ANNUAL" ? "yearly" : "monthly"}.`);
+  const qty = checkQuantity(plan, cycle, quantity, cycle === "MONTHLY" ? price.amountCentavos : undefined);
   const lines: (LineInput & { priceId: string })[] = [];
   if (price.setupFeeCentavos > 0) lines.push({ kind: "SETUP_FEE", description: `${product.name} setup, ${plan.name}`, unitCentavos: price.setupFeeCentavos, priceId: price.id });
-  lines.push({ kind: "PLAN", description: `${product.name} ${plan.name}, ${cycleWord(cycle)} from the date of payment`, unitCentavos: price.amountCentavos, priceId: price.id });
+  lines.push({ kind: "PLAN", description: `${product.name} ${plan.name}${plan.unitName ? `, ${units(plan, qty)}` : ""}, ${cycleWord(cycle)} from the date of payment`, quantity: qty, unitCentavos: price.amountCentavos, priceId: price.id });
   for (const a of await addOnRows(addOnIds, product.id, plan.rank)) {
     const ap = await priceFor({ addOnId: a.id }, cycle);
     if (!ap) throw new BillingError(`${a.name} has no ${cycle.toLowerCase()} price.`);
     lines.push({ kind: "ADD_ON", description: `${a.name}, ${cycleWord(cycle)}`, unitCentavos: ap.amountCentavos, priceId: ap.id });
   }
-  return { plan, product, price, lines, total: lines.reduce((s, l) => s + l.unitCentavos, 0) };
+  return { plan, product, price, quantity: qty, lines, total: lines.reduce((s, l) => s + (l.quantity ?? 1) * l.unitCentavos, 0) };
 }
 
 /** UC-04 steps 1 to 4: Pending subscription and its first statement. */
-export async function subscribe(ctx: OrgContext, input: { planId: string; cycle: Cycle; addOnIds?: string[]; method: "ONLINE" | "BANK_TRANSFER" }) {
+export async function subscribe(ctx: OrgContext, input: { planId: string; cycle: Cycle; addOnIds?: string[]; quantity?: number; method: "ONLINE" | "BANK_TRANSFER" }) {
   await requireRole(ctx, ["OWNER", "BILLING"]);
-  const q = await quote(input.planId, input.cycle, input.addOnIds ?? []);
+  const q = await quote(input.planId, input.cycle, input.addOnIds ?? [], input.quantity ?? 1);
   const today = manilaDate();
   return db().transaction(async (tx) => {
     const live = await tx
@@ -74,7 +98,7 @@ export async function subscribe(ctx: OrgContext, input: { planId: string; cycle:
       .values({ organizationId: ctx.organizationId, productId: q.product.id, planId: q.plan.id, cycle: input.cycle, status: "PENDING", anchorDay: Number(today.slice(8, 10)) })
       .returning();
     await tx.insert(subscriptionItems).values([
-      { organizationId: ctx.organizationId, subscriptionId: sub!.id, kind: "PLAN" as const, priceId: q.price.id },
+      { organizationId: ctx.organizationId, subscriptionId: sub!.id, kind: "PLAN" as const, priceId: q.price.id, quantity: q.quantity },
       ...q.lines.filter((l) => l.kind === "ADD_ON").map((l, i) => ({ organizationId: ctx.organizationId, subscriptionId: sub!.id, kind: "ADD_ON" as const, priceId: l.priceId, addOnId: (input.addOnIds ?? [])[i] ?? null })),
     ]);
     const st = await createStatement(
@@ -90,7 +114,7 @@ export async function subscribe(ctx: OrgContext, input: { planId: string; cycle:
       },
       tx,
     );
-    await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "subscription.created", entity: "subscription", entityId: sub!.id, after: { plan: q.plan.code, cycle: input.cycle, method: input.method }, ip: ctx.ip }, tx);
+    await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "subscription.created", entity: "subscription", entityId: sub!.id, after: { plan: q.plan.code, cycle: input.cycle, method: input.method, quantity: q.quantity }, ip: ctx.ip }, tx);
     if (input.method === "BANK_TRANSFER") await mailStatement(st.id, tx);
     return { subscription: sub!, statement: st };
   });
@@ -121,6 +145,7 @@ export async function onStatementPaid(statementId: string, tx: DBorTx) {
     await rollPeriod(sub.id, tx);
   } else if (st.kind === "CHANGE") {
     await applyPaidChange(st.id, tx);
+    await applyPaidUnits(st.id, tx);
     await activatePaidAddOns(st.id, tx);
   }
 }
@@ -138,14 +163,19 @@ export async function rollPeriod(subscriptionId: string, tx: DBorTx) {
   const end = periodEnd(start, cycle, sub.anchorDay);
   if (sub.scheduledPlanId || sub.scheduledCycle || sub.scheduledAddOnIds) {
     const renewal = await renewalStatement(sub.id, start, tx);
-    const priceIds = renewal ? (await tx.select().from(statementLines).where(eq(statementLines.statementId, renewal.id))).map((l) => l.priceId).filter(Boolean) : [];
+    const renewalLines = renewal ? await tx.select().from(statementLines).where(eq(statementLines.statementId, renewal.id)) : [];
+    const priceIds = renewalLines.map((l) => l.priceId).filter(Boolean);
+    const keep = await planQuantity(sub.id, tx);
     await tx.update(subscriptionItems).set({ active: false }).where(eq(subscriptionItems.subscriptionId, sub.id));
     const ps = priceIds.length ? await tx.select().from(prices).where(inArray(prices.id, priceIds as string[])) : [];
-    for (const p of ps) await tx.insert(subscriptionItems).values({ organizationId: sub.organizationId, subscriptionId: sub.id, kind: p.planId ? "PLAN" : "ADD_ON", priceId: p.id, addOnId: p.addOnId });
+    for (const p of ps)
+      await tx.insert(subscriptionItems).values({ organizationId: sub.organizationId, subscriptionId: sub.id, kind: p.planId ? "PLAN" : "ADD_ON", priceId: p.id, addOnId: p.addOnId, quantity: p.planId ? (renewalLines.find((l) => l.priceId === p.id && l.kind === "PLAN")?.quantity ?? keep) : 1 });
   }
+  // Fewer units asked for earlier start with the new period.
+  if (sub.scheduledQuantity) await tx.update(subscriptionItems).set({ quantity: sub.scheduledQuantity }).where(and(eq(subscriptionItems.subscriptionId, sub.id), eq(subscriptionItems.kind, "PLAN"), eq(subscriptionItems.active, true)));
   await tx
     .update(subscriptions)
-    .set({ status: "ACTIVE", planId, cycle, currentPeriodStart: start, currentPeriodEnd: end, scheduledPlanId: null, scheduledCycle: null, scheduledAddOnIds: null, pastDueSince: null, suspendedAt: null, graceUntil: null })
+    .set({ status: "ACTIVE", planId, cycle, currentPeriodStart: start, currentPeriodEnd: end, scheduledPlanId: null, scheduledCycle: null, scheduledAddOnIds: null, scheduledQuantity: null, pastDueSince: null, suspendedAt: null, graceUntil: null })
     .where(eq(subscriptions.id, sub.id));
   await audit({ organizationId: sub.organizationId, actorKind: "system", action: "subscription.renewed", entity: "subscription", entityId: sub.id, after: { periodStart: start, periodEnd: end, planId } }, tx);
   await publish("billing.subscription.changed", sub.organizationId, { subscriptionId: sub.id, status: "ACTIVE", planId }, tx);
@@ -172,7 +202,8 @@ export async function createRenewal(subscriptionId: string) {
     const end = periodEnd(start, cycle, sub.anchorDay);
     const price = await priceFor({ planId: plan.id }, cycle, start, tx);
     if (!price) throw new BillingError(`No renewal price for ${plan.name}.`);
-    const lines: LineInput[] = [{ kind: "PLAN", description: `${product.name} ${plan.name}, ${start} to ${addDays(end, -1)}`, unitCentavos: price.amountCentavos, servicePeriodStart: start, servicePeriodEnd: addDays(end, -1), priceId: price.id }];
+    const qty = plan.unitName ? (sub.scheduledQuantity ?? (await planQuantity(sub.id, tx))) : 1;
+    const lines: LineInput[] = [{ kind: "PLAN", description: `${product.name} ${plan.name}${plan.unitName ? `, ${units(plan, qty)}` : ""}, ${start} to ${addDays(end, -1)}`, quantity: qty, unitCentavos: price.amountCentavos, servicePeriodStart: start, servicePeriodEnd: addDays(end, -1), priceId: price.id }];
     const currentAddOns = (await tx.select().from(subscriptionItems).where(and(eq(subscriptionItems.subscriptionId, sub.id), eq(subscriptionItems.kind, "ADD_ON"), eq(subscriptionItems.active, true)))).map((i) => i.addOnId!).filter(Boolean);
     const addOnIds = sub.scheduledAddOnIds ?? currentAddOns;
     for (const a of addOnIds.length ? await tx.select().from(addOns).where(inArray(addOns.id, addOnIds)) : []) {
@@ -207,10 +238,11 @@ export async function changePlan(ctx: OrgContext, subscriptionId: string, input:
       const today = manilaDate();
       const remaining = Math.max(0, daysBetween(today, sub.currentPeriodEnd));
       const total = Math.max(1, daysBetween(sub.currentPeriodStart, sub.currentPeriodEnd));
+      const qty = await planQuantity(sub.id, tx);
       const amount = mulDiv(newPrice.amountCentavos - oldPrice.amountCentavos, remaining, total);
       const setupDiff = Math.max(0, newPrice.setupFeeCentavos - oldPrice.setupFeeCentavos);
       const lines: LineInput[] = [
-        { kind: "PRORATION", description: `Upgrade to ${next.plan.name} for the ${remaining} days left in this period (${formatPHP(newPrice.amountCentavos - oldPrice.amountCentavos)} x ${remaining}/${total})`, unitCentavos: amount, servicePeriodStart: today, servicePeriodEnd: addDays(sub.currentPeriodEnd, -1), priceId: newPrice.id },
+        { kind: "PRORATION", description: `Upgrade to ${next.plan.name} for the ${remaining} days left in this period (${formatPHP(newPrice.amountCentavos - oldPrice.amountCentavos)} x ${remaining}/${total})`, quantity: qty, unitCentavos: amount, servicePeriodStart: today, servicePeriodEnd: addDays(sub.currentPeriodEnd, -1), priceId: newPrice.id },
       ];
       if (setupDiff > 0) lines.push({ kind: "SETUP_FEE", description: `Setup difference, ${cur.plan.name} to ${next.plan.name}`, unitCentavos: setupDiff, priceId: newPrice.id });
       const st = await createStatement({ organizationId: ctx.organizationId, sellerProfileId: cur.product.sellerProfileId, subscriptionId: sub.id, kind: "CHANGE", issueDate: today, dueDate: today, lines, actorId: ctx.actorId }, tx);
@@ -232,11 +264,68 @@ async function applyPaidChange(statementId: string, tx: DBorTx) {
   if (!priceId || !st?.subscriptionId) return;
   const [p] = await tx.select().from(prices).where(eq(prices.id, priceId));
   if (!p?.planId) return;
+  const qty = await planQuantity(st.subscriptionId, tx);
   await tx.update(subscriptionItems).set({ active: false }).where(and(eq(subscriptionItems.subscriptionId, st.subscriptionId), eq(subscriptionItems.kind, "PLAN")));
-  await tx.insert(subscriptionItems).values({ organizationId: st.organizationId, subscriptionId: st.subscriptionId, kind: "PLAN", priceId: p.id });
+  await tx.insert(subscriptionItems).values({ organizationId: st.organizationId, subscriptionId: st.subscriptionId, kind: "PLAN", priceId: p.id, quantity: qty });
   await tx.update(subscriptions).set({ planId: p.planId, scheduledPlanId: null }).where(eq(subscriptions.id, st.subscriptionId));
   await audit({ organizationId: st.organizationId, actorKind: "system", action: "subscription.upgraded", entity: "subscription", entityId: st.subscriptionId, after: { planId: p.planId } }, tx);
   await publish("billing.subscription.changed", st.organizationId, { subscriptionId: st.subscriptionId, status: "ACTIVE", planId: p.planId }, tx);
+  await subscriptionChanged(st.organizationId, st.subscriptionId, tx);
+}
+
+/** Per-unit plans: more units now with a prorated charge; fewer from the next period. */
+export async function changeQuantity(ctx: OrgContext, subscriptionId: string, quantity: number) {
+  await requireRole(ctx, ["OWNER", "BILLING"]);
+  return db().transaction(async (tx) => {
+    const [sub] = await tx.select().from(subscriptions).where(inOrg(ctx, subscriptions.organizationId, eq(subscriptions.id, subscriptionId)));
+    if (!sub || sub.status !== "ACTIVE" || !sub.currentPeriodStart || !sub.currentPeriodEnd) throw new BillingError("Only an active subscription can be changed.");
+    const { plan, product } = await planAndProduct(sub.planId, tx);
+    if (!plan.unitName) throw new BillingError("This plan has one fixed price.");
+    const [item] = await tx
+      .select({ i: subscriptionItems, p: prices })
+      .from(subscriptionItems)
+      .innerJoin(prices, eq(prices.id, subscriptionItems.priceId))
+      .where(and(eq(subscriptionItems.subscriptionId, sub.id), eq(subscriptionItems.kind, "PLAN"), eq(subscriptionItems.active, true)));
+    if (!item) throw new BillingError("This subscription has no plan line.");
+    const current = item.i.quantity;
+    const qty = checkQuantity(plan, sub.scheduledCycle ?? sub.cycle, quantity, sub.cycle === "MONTHLY" ? item.p.amountCentavos : undefined);
+    if (qty === current) {
+      if (sub.scheduledQuantity) await tx.update(subscriptions).set({ scheduledQuantity: null }).where(eq(subscriptions.id, sub.id));
+      return { mode: "same" as const, quantity: current };
+    }
+    if (qty < current) {
+      await tx.update(subscriptions).set({ scheduledQuantity: qty }).where(eq(subscriptions.id, sub.id));
+      await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "subscription.quantity_scheduled", entity: "subscription", entityId: sub.id, after: { from: current, to: qty, on: sub.currentPeriodEnd }, ip: ctx.ip }, tx);
+      return { mode: "scheduled" as const, quantity: qty, on: sub.currentPeriodEnd };
+    }
+    const added = qty - current;
+    const today = manilaDate();
+    const remaining = Math.max(0, daysBetween(today, sub.currentPeriodEnd));
+    const total = Math.max(1, daysBetween(sub.currentPeriodStart, sub.currentPeriodEnd));
+    const each = mulDiv(item.p.amountCentavos, remaining, total);
+    const lines: LineInput[] = [
+      { kind: "PLAN", description: `${product.name} ${plan.name}, ${units(plan, added)} more for the ${remaining} days left in this period (${formatPHP(item.p.amountCentavos)} x ${remaining}/${total} each)`, quantity: added, unitCentavos: each, servicePeriodStart: today, servicePeriodEnd: addDays(sub.currentPeriodEnd, -1), priceId: item.p.id },
+    ];
+    const st = await createStatement({ organizationId: ctx.organizationId, sellerProfileId: product.sellerProfileId, subscriptionId: sub.id, kind: "CHANGE", issueDate: today, dueDate: today, lines, actorId: ctx.actorId }, tx);
+    await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "subscription.quantity_increase_started", entity: "subscription", entityId: sub.id, after: { from: current, to: qty, statement: st.number }, ip: ctx.ip }, tx);
+    if (st.status === "PAID") await applyPaidUnits(st.id, tx);
+    return { mode: "more" as const, quantity: qty, statement: st };
+  });
+}
+
+/** Units bought on a paid change statement are added to the plan line. */
+async function applyPaidUnits(statementId: string, tx: DBorTx) {
+  const [st] = await tx.select().from(billingStatements).where(eq(billingStatements.id, statementId));
+  if (!st?.subscriptionId || st.kind !== "CHANGE") return;
+  const lines = await tx.select().from(statementLines).where(and(eq(statementLines.statementId, statementId), eq(statementLines.kind, "PLAN")));
+  const added = lines.reduce((s, l) => s + l.quantity, 0);
+  if (!added) return;
+  const quantity = (await planQuantity(st.subscriptionId, tx)) + added;
+  await tx.update(subscriptionItems).set({ quantity }).where(and(eq(subscriptionItems.subscriptionId, st.subscriptionId), eq(subscriptionItems.kind, "PLAN"), eq(subscriptionItems.active, true)));
+  // Buying more ends an earlier request for fewer.
+  await tx.update(subscriptions).set({ scheduledQuantity: null }).where(eq(subscriptions.id, st.subscriptionId));
+  await audit({ organizationId: st.organizationId, actorKind: "system", action: "subscription.quantity_changed", entity: "subscription", entityId: st.subscriptionId, after: { quantity } }, tx);
+  await publish("billing.subscription.changed", st.organizationId, { subscriptionId: st.subscriptionId, status: "ACTIVE", quantity }, tx);
   await subscriptionChanged(st.organizationId, st.subscriptionId, tx);
 }
 

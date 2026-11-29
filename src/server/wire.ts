@@ -42,7 +42,9 @@ export function wire() {
   setEntitlementGate(async (organizationId, appId) => {
     const [product] = await db().select().from(products).where(eq(products.appId, appId));
     if (!product) return "ACTIVE";
-    return (await getEntitlement(organizationId, appId))?.state ?? "OFF";
+    const state = (await getEntitlement(organizationId, appId))?.state ?? "OFF";
+    // An app with free limits is never closed for lack of a subscription; the app applies the free limits itself.
+    return state === "OFF" && product.freeWithoutSubscription ? "ACTIVE" : state;
   });
 
   // UC-03 step 2: seat limits per app (members with access count as users).
@@ -73,7 +75,15 @@ export function wire() {
         continue;
       }
       const e = await getEntitlement(organizationId, a.appId);
-      if (!e || e.state === "OFF") out[a.appId] = { label: "Not subscribed.", open: false, cta: { label: "See plans", href: `/org/billing/subscribe?product=${prods.find((p) => p.appId === a.appId)!.code}` } };
+      const product = prods.find((p) => p.appId === a.appId)!;
+      const plansLink = { label: "See plans", href: `/org/billing/subscribe?product=${product.code}` };
+      if ((!e || e.state === "OFF") && product.freeWithoutSubscription)
+        // Free limits apply. The app opens from here once its sign-in is connected to Sentire Cloud (redirect addresses set).
+        out[a.appId] = product.onSale
+          ? { label: "Free plan. A paid plan adds your own domain and more mailboxes.", open: a.redirectUris.length > 0, cta: plansLink }
+          : { label: "Free plan.", open: a.redirectUris.length > 0 };
+      else if ((!e || e.state === "OFF") && !product.onSale) out[a.appId] = { label: "Not yet available on Sentire Cloud.", open: false };
+      else if (!e || e.state === "OFF") out[a.appId] = { label: "Not subscribed.", open: false, cta: plansLink };
       else if (e.state === "READ_ONLY") out[a.appId] = { label: "Read-only until the overdue statement is paid.", open: true };
       else {
         const inst = await instanceFor(organizationId, a.appId);

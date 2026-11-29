@@ -27,7 +27,7 @@ export default async function OrgHome({ searchParams }: { searchParams: SP }) {
           const state = extras[a.appId];
           const label = state?.label ?? (ok ? "You have access." : "You don't have access.");
           const tone = /active/i.test(label) ? "pill-ok" : /setting up|read-only/i.test(label) ? "pill-warn" : "pill-idle";
-          const short = /active/i.test(label) ? "Active" : /setting up/i.test(label) ? "Setting up" : /read-only/i.test(label) ? "Read-only" : /not subscribed/i.test(label) ? "Not subscribed" : /not yet/i.test(label) ? "Coming" : ok ? "Access" : "No access";
+          const short = /active/i.test(label) ? "Active" : /setting up/i.test(label) ? "Setting up" : /read-only/i.test(label) ? "Read-only" : /not subscribed/i.test(label) ? "Not subscribed" : /^free plan/i.test(label) ? "Free" : /not yet/i.test(label) ? "Coming" : ok ? "Access" : "No access";
           return (
             <div key={a.appId} className="card flex flex-col">
               <div className="flex items-start justify-between gap-3">
@@ -42,11 +42,14 @@ export default async function OrgHome({ searchParams }: { searchParams: SP }) {
               </div>
               <div className="mt-auto pt-5">
                 {ok && state?.open !== false ? (
-                  <a className="btn w-full" href={state?.url ?? a.baseUrl}>Open</a>
+                  <div className="flex gap-2">
+                    <a className="btn flex-1" href={state?.url ?? a.baseUrl}>Open</a>
+                    {state?.cta ? <a className="btn-gold flex-1" href={state.cta.href}>{state.cta.label}</a> : null}
+                  </div>
                 ) : state?.cta ? (
                   <a className="btn-gold w-full" href={state.cta.href}>{state.cta.label}</a>
                 ) : (
-                  <span className="muted block text-center text-sm">{/not yet/i.test(label) ? "We will announce it here" : "Ask your Owner for access"}</span>
+                  <span className="muted block text-center text-sm">{/not yet/i.test(label) ? "We will announce it here" : /^free plan/i.test(label) ? "Opens here once it is connected to Sentire Cloud" : "Ask your Owner for access"}</span>
                 )}
               </div>
             </div>

@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client";
-import { addOns, apps, entitlementOverrides, prices, sellerProfiles, subscriptions } from "../db/schema";
+import { addOns, apps, entitlementOverrides, prices, products, sellerProfiles, subscriptions } from "../db/schema";
 import { audit } from "../audit";
 import { encrypt, randomToken } from "@/lib/crypto";
 import { refreshEntitlement } from "../entitlements/compute";
@@ -53,6 +53,12 @@ function prevDay(d: string) {
 export async function setAddOnOnSale(staffId: string, addOnId: string, onSale: boolean) {
   await db().update(addOns).set({ onSale }).where(eq(addOns.id, addOnId));
   await audit({ actorId: staffId, actorKind: "staff", action: onSale ? "add_on.on_sale" : "add_on.off_sale", entity: "add_on", entityId: addOnId });
+}
+
+/** Off sale: nobody new can subscribe. Organizations that already pay keep their subscription. */
+export async function setProductOnSale(staffId: string, productId: string, onSale: boolean) {
+  await db().update(products).set({ onSale }).where(eq(products.id, productId));
+  await audit({ actorId: staffId, actorKind: "staff", action: onSale ? "product.on_sale" : "product.off_sale", entity: "product", entityId: productId });
 }
 
 export async function updateApp(staffId: string, appId: string, input: { baseUrl: string; redirectUris: string[]; postLogoutRedirectUris: string[]; backchannelLogoutUri: string | null; eventEndpoint: string | null; provisionUrl: string | null; healthUrl: string | null; acceptsEvents: string[]; instancePaths: Record<string, string> }) {
