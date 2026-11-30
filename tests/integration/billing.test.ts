@@ -14,7 +14,7 @@ import { addDays, manilaDate } from "@/lib/time";
 import { pgError, resetDb } from "../helpers";
 
 async function setup(): Promise<{ ctx: OrgContext; orgId: string; plan: (code: string) => Promise<string> }> {
-  await seedCatalog();
+  await seedCatalog({ ledgerOnSale: true });
   await signUp({ name: "Owner One", email: "owner@x.ph", password: "a-long-safe-passphrase", acceptTerms: true, marketing: false });
   const [u] = await db().select().from(users);
   const org = await createOrganization(u!.id, { registeredName: "Dela Cruz Trading Inc.", tin: "123456789", address: "Marikina City", vatStatus: "NON_VAT", billingEmail: "billing@delacruz.ph" }, ["ledger"]);

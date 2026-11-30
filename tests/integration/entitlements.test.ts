@@ -34,7 +34,7 @@ afterAll(() => new Promise<void>((r) => server.close(() => r())));
 beforeEach(resetDb);
 
 async function setup() {
-  await seedCatalog();
+  await seedCatalog({ ledgerOnSale: true });
   const { ensureRegistry } = await import("@/server/account/registry");
   await ensureRegistry();
   await signUp({ name: "Owner One", email: "owner@x.ph", password: "a-long-safe-passphrase", acceptTerms: true, marketing: false });
@@ -232,18 +232,18 @@ describe("MailTide: free without a subscription, Starter priced per mailbox (own
   it("prices each mailbox, with a minimum of 3 on monthly billing and none on yearly", async () => {
     const { plan } = await setup();
     const starter = await plan("starter");
-    await expect(quote(starter, "MONTHLY", [], 2)).rejects.toThrow(/Monthly billing starts at 3 mailboxes \(PHP 297\.00 a month\)/);
+    await expect(quote(starter, "MONTHLY", [], 2)).rejects.toThrow(/Monthly billing starts at 3 mailboxes \(PHP 357\.00 a month\)/);
     await expect(quote(starter, "MONTHLY", [], 2.5)).rejects.toThrow(/how many mailboxes/);
-    expect((await quote(starter, "MONTHLY", [], 3)).total).toBe(29700);
+    expect((await quote(starter, "MONTHLY", [], 3)).total).toBe(35700);
     const yearly = await quote(starter, "ANNUAL", [], 1);
-    expect(yearly.total).toBe(99000);
-    expect(yearly.lines.map((l) => [l.kind, l.quantity, l.unitCentavos])).toEqual([["PLAN", 1, 99000]]);
+    expect(yearly.total).toBe(118800);
+    expect(yearly.lines.map((l) => [l.kind, l.quantity, l.unitCentavos])).toEqual([["PLAN", 1, 118800]]);
   });
 
   it("sets the mailbox limit from the number paid for; more start when paid, fewer at renewal", async () => {
     const { ctx, orgId, plan } = await setup();
     const { statement, subscription } = await subscribe(ctx, { planId: await plan("starter"), cycle: "MONTHLY", quantity: 5, method: "ONLINE" });
-    expect(statement.totalCentavos).toBe(5 * 9900);
+    expect(statement.totalCentavos).toBe(5 * 11900);
     await pay(statement.id, ctx);
     let e = (await getEntitlement(orgId, "mail"))!;
     expect(e.state).toBe("ACTIVE");
@@ -257,8 +257,8 @@ describe("MailTide: free without a subscription, Starter priced per mailbox (own
     const more = await changeQuantity(ctx, subscription.id, 8);
     if (more.mode !== "more") throw new Error("expected a statement");
     const [line] = await db().select().from(statementLines).where(eq(statementLines.statementId, more.statement.id));
-    expect([line!.kind, line!.quantity, line!.unitCentavos]).toEqual(["PLAN", 3, 9900]);
-    expect(more.statement.totalCentavos).toBe(3 * 9900);
+    expect([line!.kind, line!.quantity, line!.unitCentavos]).toEqual(["PLAN", 3, 11900]);
+    expect(more.statement.totalCentavos).toBe(3 * 11900);
     expect(await planQuantity(subscription.id)).toBe(5);
     await pay(more.statement.id, ctx);
     expect(await planQuantity(subscription.id)).toBe(8);
@@ -273,7 +273,7 @@ describe("MailTide: free without a subscription, Starter priced per mailbox (own
     const soon = new Date(`${addDays(sub!.currentPeriodEnd!, -3)}T04:00:00Z`);
     expect(await issueRenewals(soon)).toBe(1);
     const [renewal] = await db().select().from(billingStatements).where(and(eq(billingStatements.subscriptionId, subscription.id), eq(billingStatements.kind, "RENEWAL")));
-    expect(renewal!.totalCentavos).toBe(4 * 9900);
+    expect(renewal!.totalCentavos).toBe(4 * 11900);
     await pay(renewal!.id, ctx);
     await closePeriods(new Date(`${sub!.currentPeriodEnd!}T04:00:00Z`));
     expect(await planQuantity(subscription.id)).toBe(4);
@@ -282,12 +282,19 @@ describe("MailTide: free without a subscription, Starter priced per mailbox (own
     expect(after!.scheduledQuantity).toBeNull();
   });
 
+  it("keeps Sentire Ledger as a placeholder until staff put it on sale", async () => {
+    const { orgId, plan } = await setup();
+    await db().update(products).set({ onSale: false }).where(eq(products.code, "ledger"));
+    expect((await launcherExtras(orgId)).ledger).toEqual({ label: "Not yet available on Sentire Cloud.", open: false });
+    await expect(quote(await plan("solo"), "ANNUAL")).rejects.toThrow(/not on sale/i);
+  });
+
   it("answers the paywall for mail features and for more mailboxes", async () => {
     const { ctx, orgId, plan } = await setup();
-    expect(await cheapestUnlock(orgId, "mail", "mail.own_domain")).toMatchObject({ kind: "PLAN", code: "starter", priceCentavos: 99000, cycle: "ANNUAL", unitName: "mailbox" });
-    expect(await cheapestUnlock(orgId, "mail", "mailboxes")).toMatchObject({ kind: "PLAN", code: "starter", priceCentavos: 9900, cycle: "MONTHLY", moreUnits: false });
+    expect(await cheapestUnlock(orgId, "mail", "mail.own_domain")).toMatchObject({ kind: "PLAN", code: "starter", priceCentavos: 118800, cycle: "ANNUAL", unitName: "mailbox" });
+    expect(await cheapestUnlock(orgId, "mail", "mailboxes")).toMatchObject({ kind: "PLAN", code: "starter", priceCentavos: 11900, cycle: "MONTHLY", moreUnits: false });
     const { statement } = await subscribe(ctx, { planId: await plan("starter"), cycle: "ANNUAL", quantity: 1, method: "ONLINE" });
     await pay(statement.id, ctx);
-    expect(await cheapestUnlock(orgId, "mail", "mailboxes")).toMatchObject({ code: "starter", priceCentavos: 99000, cycle: "ANNUAL", moreUnits: true });
+    expect(await cheapestUnlock(orgId, "mail", "mailboxes")).toMatchObject({ code: "starter", priceCentavos: 118800, cycle: "ANNUAL", moreUnits: true });
   });
 });
