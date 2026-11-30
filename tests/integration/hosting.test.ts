@@ -46,7 +46,7 @@ beforeEach(async () => {
 });
 
 async function paidLedger() {
-  await seedCatalog();
+  await seedCatalog({ ledgerOnSale: true });
   await ensureRegistry();
   await db().update(apps).set({ eventSecretEnc: encrypt(SECRET) }).where(eq(apps.appId, "ledger"));
   await signUp({ name: "Owner One", email: "owner@x.ph", password: "a-long-safe-passphrase", acceptTerms: true, marketing: false });

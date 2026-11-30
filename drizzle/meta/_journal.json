@@ -64,6 +64,13 @@
       "when": 1795973702765,
       "tag": "0008_mail_per_unit_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796002603594,
+      "tag": "0009_ledger_placeholder_mail_prices",
+      "breakpoints": true
     }
   ]
 }

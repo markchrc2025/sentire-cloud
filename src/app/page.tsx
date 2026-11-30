@@ -9,8 +9,8 @@ const features = [
 ];
 
 const apps = [
-  { name: "Sentire Ledger", body: "Books, invoices and BIR forms", live: true },
   { name: "MailTide", body: "Business email on your own domain", live: true },
+  { name: "Sentire Ledger", body: "Books, invoices and BIR forms", live: false },
   { name: "Sentire Payroll", body: "Payroll, SSS, PhilHealth and Pag-IBIG", live: false },
   { name: "Sentire Projects", body: "Tasks, milestones and time", live: false },
   { name: "Sentire Helpdesk", body: "Tickets and customer support", live: false },

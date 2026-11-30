@@ -16,7 +16,8 @@ export const LEDGER_PLANS: { code: string; name: string; rank: number; monthly: 
 ];
 
 /**
- * MailTide (owner decisions of 28 Nov 2026): one paid plan, priced per mailbox, monthly or yearly (yearly = 10 months).
+ * MailTide (owner decisions of 28 and 30 Nov 2026): one paid plan, priced per mailbox.
+ * PHP 119 a month on monthly billing; PHP 99 a month on yearly billing (PHP 1,188 a year).
  * Monthly billing starts at 3 mailboxes. With no subscription MailTide runs on its free limits, so nothing free is sold here.
  * Storage per mailbox is still to be confirmed against the mail server's free disk.
  */
@@ -24,8 +25,8 @@ export const MAIL_STARTER = {
   code: "starter",
   name: "Starter",
   rank: 10,
-  monthly: 9900,
-  annual: 99000,
+  monthly: 11900,
+  annual: 118800,
   minMonthlyUnits: 3,
   limits: { storageGbPerMailbox: 10 } as PlanLimits,
   summary: "Email on your own domain. 10 GB for each mailbox, aliases, calendar, contacts and shared mailboxes.",
@@ -56,7 +57,11 @@ async function seedMail(sellerId: string) {
   for (const f of m.features) await db().insert(featureGrants).values({ featureKey: f.key, planId: plan!.id });
 }
 
-export async function seedCatalog() {
+/**
+ * Sentire Ledger is a placeholder for now (owner, 30 Nov 2026): it needs setup with Sentire's help, so customers cannot
+ * subscribe to it on their own. Its plans stay in the catalog; staff put it on sale in Admin > Catalog when that is decided.
+ */
+export async function seedCatalog(opts: { ledgerOnSale?: boolean } = {}) {
   await db()
     .insert(sellerProfiles)
     .values({ code: "sentire", registeredName: "Sentire Solutions (to be confirmed)", tin: "000000000", address: "Marikina City, Metro Manila (to be confirmed)", taxStatus: "NON_VAT", statementPrefix: "SC", confirmed: false })
@@ -64,8 +69,9 @@ export async function seedCatalog() {
   const [seller] = await db().select().from(sellerProfiles).where(eq(sellerProfiles.code, "sentire"));
   await db()
     .insert(products)
-    .values({ code: "ledger", name: "Sentire Ledger", appId: "ledger", sellerProfileId: seller!.id, description: "Accounting for Philippine businesses, BIR-ready." })
+    .values({ code: "ledger", name: "Sentire Ledger", appId: "ledger", sellerProfileId: seller!.id, onSale: false, description: "Accounting for Philippine businesses, BIR-ready." })
     .onConflictDoNothing();
+  if (opts.ledgerOnSale) await db().update(products).set({ onSale: true }).where(eq(products.code, "ledger"));
   const [ledger] = await db().select().from(products).where(eq(products.code, "ledger"));
   for (const p of LEDGER_PLANS) {
     const existing = await db().select().from(plans).where(and(eq(plans.productId, ledger!.id), eq(plans.code, p.code)));

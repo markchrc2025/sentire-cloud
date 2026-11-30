@@ -2,6 +2,9 @@ import { Messages, str, type SP } from "@/components/ui";
 import { requireOrg } from "@/server/http/session";
 import { catalogFor } from "@/server/billing/catalog";
 import { formatPHP } from "@/lib/money";
+import { UnitPlanPicker } from "@/components/UnitPlanPicker";
+import { db } from "@/server/db/client";
+import { products } from "@/server/db/schema";
 import { subscribeAction } from "../billing-actions";
 
 export const metadata = { title: "Subscribe" };
@@ -9,8 +12,17 @@ export const metadata = { title: "Subscribe" };
 export default async function Subscribe({ searchParams }: { searchParams: SP }) {
   const { current } = await requireOrg();
   const sp = await searchParams;
-  const cat = await catalogFor(str(sp.product) ?? "ledger");
+  const code = str(sp.product) ?? (await db().select().from(products).orderBy(products.name)).find((p) => p.onSale)?.code;
+  const cat = code ? await catalogFor(code) : null;
   if (!cat) return <p>Product not found.</p>;
+  // Not on sale: nobody new subscribes here (for example an app that Sentire sets up with the customer).
+  if (!cat.product.onSale)
+    return (
+      <div className="max-w-xl">
+        <h1 className="text-2xl font-semibold">{cat.product.name}</h1>
+        <p className="muted mt-2">{cat.product.name} is not open for sign-up on Sentire Cloud yet. We will announce it on your Apps page.</p>
+      </div>
+    );
   if (!(current.role === "OWNER" || current.role === "BILLING")) return <p className="muted">Only the Owner or the Billing Contact can subscribe.</p>;
   const chosen = str(sp.plan);
   // Plans sold per unit (MailTide: per mailbox) are bought by quantity, monthly or yearly.
@@ -24,31 +36,10 @@ export default async function Subscribe({ searchParams }: { searchParams: SP }) 
         <div className="mt-4"><Messages sp={sp} /></div>
         <form action={subscribeAction} className="card mt-2 space-y-5">
           <input type="hidden" name="product" value={cat.product.code} />
-          <fieldset>
-            <legend className="label">Plan</legend>
-            <div className="grid gap-3">
-              {perUnit.map((p, i) => (
-                <label key={p.plan.id} className="flex gap-3 rounded-s p-3 ring-1 ring-ink/15 has-[:checked]:ring-2 has-[:checked]:ring-ink">
-                  <input type="radio" name="planId" value={p.plan.id} defaultChecked={chosen ? chosen === p.plan.code : i === 0} required />
-                  <span>
-                    <strong>{p.plan.name}</strong>{" "}
-                    {[p.monthly ? `${formatPHP(p.monthly.amountCentavos)} a month` : null, p.annual ? `${formatPHP(p.annual.amountCentavos)} a year` : null].filter(Boolean).join(" or ")}, for each {p.plan.unitName}
-                    <span className="muted block text-xs">{p.plan.summary}</span>
-                    {p.plan.minMonthlyUnits && p.monthly ? <span className="muted block text-xs">Monthly billing starts at {p.plan.minMonthlyUnits} {p.plan.unitPlural} ({formatPHP(p.monthly.amountCentavos * p.plan.minMonthlyUnits)} a month). Yearly billing has no minimum.</span> : null}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <label className="block max-w-xs">
-            <span className="label">How many {perUnit[0]!.plan.unitPlural}?</span>
-            <input className="input" type="number" name="quantity" min={1} max={500} step={1} defaultValue={perUnit[0]!.plan.minMonthlyUnits ?? 1} required />
-          </label>
-          <fieldset>
-            <legend className="label">Billing</legend>
-            <label className="block text-sm"><input type="radio" name="cycle" value="ANNUAL" defaultChecked /> Yearly (you pay for 10 months and get 12)</label>
-            <label className="block text-sm"><input type="radio" name="cycle" value="MONTHLY" /> Monthly</label>
-          </fieldset>
+          <UnitPlanPicker
+            chosen={chosen}
+            plans={perUnit.map((p) => ({ id: p.plan.id, code: p.plan.code, name: p.plan.name, summary: p.plan.summary, unitName: p.plan.unitName!, unitPlural: p.plan.unitPlural ?? `${p.plan.unitName}s`, minMonthlyUnits: p.plan.minMonthlyUnits, monthly: p.monthly?.amountCentavos ?? null, annual: p.annual?.amountCentavos ?? null }))}
+          />
           <fieldset>
             <legend className="label">How will you pay?</legend>
             <label className="block text-sm"><input type="radio" name="method" value="ONLINE" defaultChecked /> Card, GCash or Maya now</label>
