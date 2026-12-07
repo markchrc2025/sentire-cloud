@@ -1,6 +1,6 @@
 import { and, eq, inArray, lte, or } from "drizzle-orm";
 import { db } from "../db/client";
-import { apps, deliveries, entitlements, events } from "../db/schema";
+import { appAccess, apps, deliveries, entitlements, events, products } from "../db/schema";
 import { decrypt } from "@/lib/crypto";
 import { log } from "@/lib/log";
 import { onPublish, type SentireEvent } from "./publish";
@@ -10,15 +10,33 @@ import { endpointFor } from "../hosting/instances";
 /** Retry schedule (FR-29): 1 min, 5 min, 30 min, 2 h, 12 h, then FAILED. */
 export const RETRY_MINUTES = [1, 5, 30, 120, 720];
 
-/** Apps that hear an organization's account and billing events: those with an entitlement for it and an event endpoint. */
+/** Member and session events that must always reach a free app, even when the member's access rows are already gone. */
+const ALWAYS_FOR_FREE_APPS = ["account.member.removed", "account.sessions.revoked"];
+
+/**
+ * Apps that hear an organization's account and billing events: those with an entitlement for it and an event endpoint.
+ * Apps that work without a subscription (MailTide) have no entitlement row for a free organization, so they also hear
+ * the events of every organization where a member may open the app.
+ */
 async function recipients(e: SentireEvent, tx = db()) {
   if (!e.company) return [];
-  const rows = await tx
+  const paid = await tx
     .select({ app: apps })
     .from(entitlements)
     .innerJoin(apps, eq(apps.appId, entitlements.appId))
     .where(eq(entitlements.organizationId, e.company));
-  return rows.map((r) => r.app).filter((a) => a.active && (a.eventEndpoint || a.instancePaths.events) && a.eventSecretEnc && (a.acceptsEvents.length === 0 || a.acceptsEvents.some((p) => (p.endsWith("*") ? e.type.startsWith(p.slice(0, -1)) : p === e.type))));
+  const free = await tx.selectDistinct({ app: apps }).from(products).innerJoin(apps, eq(apps.appId, products.appId)).where(eq(products.freeWithoutSubscription, true));
+  const out = new Map(paid.map((r) => [r.app.appId, r.app]));
+  for (const { app } of free) {
+    if (out.has(app.appId)) continue;
+    if (ALWAYS_FOR_FREE_APPS.includes(e.type)) {
+      out.set(app.appId, app);
+      continue;
+    }
+    const [used] = await tx.select({ appId: appAccess.appId }).from(appAccess).where(and(eq(appAccess.organizationId, e.company), eq(appAccess.appId, app.appId), eq(appAccess.allowed, true))).limit(1);
+    if (used) out.set(app.appId, app);
+  }
+  return [...out.values()].filter((a) => a.active && (a.eventEndpoint || a.instancePaths.events) && a.eventSecretEnc && (a.acceptsEvents.length === 0 || a.acceptsEvents.some((p) => (p.endsWith("*") ? e.type.startsWith(p.slice(0, -1)) : p === e.type))));
 }
 
 onPublish(async (e, tx) => {

@@ -6,7 +6,7 @@ import { requireStaff } from "@/server/admin/staff";
 import { parsePHP } from "@/lib/money";
 import { issueCreditNote, recordBankTransfer, recordInvoiceNumber, recordRefund, voidStatement } from "@/server/billing/payments";
 import { reviewCertificate } from "@/server/billing/withholding";
-import { addOverride, addPriceVersion, extendGrace, removeOverride, rotateSecret, setAddOnOnSale, setProductOnSale, setPlatformRole, updateApp, updateSeller } from "@/server/admin/actions-core";
+import { addOverride, advanceBilling, parseOverrideLimits, addPriceVersion, extendGrace, removeOverride, rotateSecret, setAddOnOnSale, setProductOnSale, setPlatformRole, updateApp, updateSeller } from "@/server/admin/actions-core";
 import { resend } from "@/server/hub/deliver";
 import { deleted, exportReady, markReady } from "@/server/hosting/instances";
 import { db } from "@/server/db/client";
@@ -58,10 +58,12 @@ export async function orgAdminAction(fd: FormData) {
         appId: String(fd.get("appId")),
         features: String(fd.get("features") ?? "").split(",").map((x) => x.trim()).filter(Boolean),
         forceState: (String(fd.get("forceState") ?? "") || null) as "ACTIVE" | "READ_ONLY" | "OFF" | null,
+        limits: parseOverrideLimits(String(fd.get("limits") ?? "")),
         reason: String(fd.get("reason")),
         expiresAt: fd.get("expiresAt") ? new Date(`${fd.get("expiresAt")}T23:59:59+08:00`) : null,
       }),
     );
+  if (op === "asof") return run(path, "Billing moved to that date.", async () => void (await advanceBilling(s.user.id, String(fd.get("subscriptionId")), String(fd.get("asOf")))));
   if (op === "unoverride") return run(path, "Override removed.", () => removeOverride(s.user.id, String(fd.get("id"))));
   if (op === "ready") return run(path, "Instance ready; the Owner was emailed.", () => markReady(String(fd.get("instanceId")), String(fd.get("baseUrl")), s.user.id));
   if (op === "export")

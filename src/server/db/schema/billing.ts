@@ -32,6 +32,8 @@ export const products = pgTable("products", {
   onSale: boolean().notNull().default(true),
   /** The app works on free limits with no subscription (MailTide, owner decision 28 Nov 2026). Sign-in is not blocked when nothing is paid. */
   freeWithoutSubscription: boolean().notNull().default(false),
+  /** One shared site for every organization (MailTide): ready as soon as the subscription is paid, and cancelling queues no export or delete job; the app applies its own rules. */
+  sharedSite: boolean().notNull().default(false),
   description: text(),
   createdAt: createdAt(),
 });
