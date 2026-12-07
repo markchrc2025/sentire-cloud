@@ -11,9 +11,9 @@ import { createRenewal, renewalStatement, rollPeriod } from "./subscriptions";
 import { billingHooks, subscriptionChanged } from "./hooks";
 
 /** UC-04 5a and 3a: unpaid first statements close (online after 24 hours, bank transfer after its due date). */
-export async function expirePending(now = new Date()) {
+export async function expirePending(now = new Date(), only?: string) {
   const today = manilaDate(now);
-  const pending = await db().select().from(subscriptions).where(eq(subscriptions.status, "PENDING"));
+  const pending = await db().select().from(subscriptions).where(and(eq(subscriptions.status, "PENDING"), only ? eq(subscriptions.id, only) : undefined));
   for (const sub of pending) {
     const [st] = await db().select().from(billingStatements).where(and(eq(billingStatements.subscriptionId, sub.id), eq(billingStatements.kind, "INITIAL")));
     if (!st || st.status === "PAID") continue;
@@ -30,9 +30,9 @@ export async function expirePending(now = new Date()) {
 }
 
 /** UC-06 step 1. */
-export async function issueRenewals(now = new Date()) {
+export async function issueRenewals(now = new Date(), only?: string) {
   const horizon = addDays(manilaDate(now), 7);
-  const due = await db().select().from(subscriptions).where(and(eq(subscriptions.status, "ACTIVE"), eq(subscriptions.cancelAtPeriodEnd, false), lte(subscriptions.currentPeriodEnd, horizon)));
+  const due = await db().select().from(subscriptions).where(and(eq(subscriptions.status, "ACTIVE"), eq(subscriptions.cancelAtPeriodEnd, false), lte(subscriptions.currentPeriodEnd, horizon), only ? eq(subscriptions.id, only) : undefined));
   let n = 0;
   for (const s of due) {
     try {
@@ -45,9 +45,9 @@ export async function issueRenewals(now = new Date()) {
 }
 
 /** Period end: roll to the next period if paid, cancel if asked, otherwise Past due (day 0). */
-export async function closePeriods(now = new Date()) {
+export async function closePeriods(now = new Date(), only?: string) {
   const today = manilaDate(now);
-  const ended = await db().select().from(subscriptions).where(and(eq(subscriptions.status, "ACTIVE"), lte(subscriptions.currentPeriodEnd, today)));
+  const ended = await db().select().from(subscriptions).where(and(eq(subscriptions.status, "ACTIVE"), lte(subscriptions.currentPeriodEnd, today), only ? eq(subscriptions.id, only) : undefined));
   for (const sub of ended) {
     await db().transaction(async (tx) => {
       if (sub.cancelAtPeriodEnd) {
@@ -82,9 +82,9 @@ async function notifyCancelled(organizationId: string, productId: string) {
 }
 
 /** UC-07 / activity 5.5: reminders day 0, 3, 7; suspended day 8; cancelled day 30. Staff grace postpones suspension. */
-export async function runDunning(now = new Date()) {
+export async function runDunning(now = new Date(), only?: string) {
   const today = manilaDate(now);
-  const subs = await db().select().from(subscriptions).where(inArray(subscriptions.status, ["PAST_DUE", "SUSPENDED"]));
+  const subs = await db().select().from(subscriptions).where(and(inArray(subscriptions.status, ["PAST_DUE", "SUSPENDED"]), only ? eq(subscriptions.id, only) : undefined));
   for (const sub of subs) {
     if (!sub.pastDueSince) continue;
     const st = await renewalStatement(sub.id, sub.pastDueSince);
@@ -145,5 +145,25 @@ export async function billingDaily(now = new Date()) {
   await runDunning(now);
   await issueRenewals(now);
   await remindWithholdings(now);
+}
+
+/** True only on staging, in development and in tests. Time travel must never exist in production. */
+export function timeTravelAllowed() {
+  return process.env.SENTIRE_ENV === "staging" || process.env.NODE_ENV !== "production";
+}
+
+/**
+ * Staging only: run the daily billing steps for ONE subscription as if today were `asOf` (a Manila date).
+ * Used to test renewal, past due, suspension and cancellation in minutes. Dates in the database are not changed;
+ * the subscription simply moves through the states it would reach by that day.
+ */
+export async function billingAsOf(subscriptionId: string, asOf: string) {
+  if (!timeTravelAllowed()) throw new Error("Moving billing dates is only possible on staging.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) throw new Error("Enter the date as YYYY-MM-DD.");
+  const now = new Date(`${asOf}T12:00:00+08:00`);
+  await expirePending(now, subscriptionId);
+  await closePeriods(now, subscriptionId);
+  await runDunning(now, subscriptionId);
+  await issueRenewals(now, subscriptionId);
 }
 

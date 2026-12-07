@@ -7,7 +7,7 @@ import { manilaDate } from "@/lib/time";
 
 const STATE: Record<string, "ACTIVE" | "READ_ONLY" | "OFF"> = { PENDING: "OFF", ACTIVE: "ACTIVE", PAST_DUE: "ACTIVE", SUSPENDED: "READ_ONLY", CANCELLED: "OFF", EXPIRED: "OFF" };
 
-const LIMIT_KEYS: Record<string, string> = { users: "users", companies: "companies", branches: "branches", invoicesPerMonth: "invoices_per_month", storageGbPerMailbox: "storage_gb_per_mailbox" };
+const LIMIT_KEYS: Record<string, string> = { users: "users", companies: "companies", branches: "branches", invoicesPerMonth: "invoices_per_month", storageGbPerMailbox: "storage_gb_per_mailbox", sendPerHour: "send_per_hour", sendPerDay: "send_per_day" };
 
 export interface Computed {
   state: "ACTIVE" | "READ_ONLY" | "OFF";

@@ -9,6 +9,7 @@ import { entitlementOverrides } from "@/server/db/schema";
 import { eq } from "drizzle-orm";
 import { orgInstances } from "@/server/hosting/instances";
 import { provisioningJobs } from "@/server/db/schema";
+import { timeTravelAllowed } from "@/server/billing/daily";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +40,10 @@ export default async function OrgAdmin({ params, searchParams }: { params: Promi
               <form action={orgAdminAction} className="flex gap-1"><input type="hidden" name="organizationId" value={id} /><input type="hidden" name="op" value="grace" /><input type="hidden" name="subscriptionId" value={s.id} />
                 <input type="date" name="until" className="input py-0" required aria-label="Grace until" /><input name="reason" className="input py-0" placeholder="Reason" required /><button className="btn-secondary py-0">Extend grace</button></form>
             ) : null}
+            {timeTravelAllowed() && ["PENDING", "ACTIVE", "PAST_DUE", "SUSPENDED"].includes(s.status) ? (
+              <form action={orgAdminAction} className="flex gap-1"><input type="hidden" name="organizationId" value={id} /><input type="hidden" name="op" value="asof" /><input type="hidden" name="subscriptionId" value={s.id} />
+                <input type="date" name="asOf" className="input py-0" required aria-label="Run billing as of" /><button className="btn-secondary py-0">Staging only: run billing as of this date</button></form>
+            ) : null}
           </div>
         ))}
       </section>
@@ -68,11 +73,11 @@ export default async function OrgAdmin({ params, searchParams }: { params: Promi
       <section className="card"><h2 className="font-semibold">Entitlements</h2>
         <table className="data mt-2"><tbody>{d.ents.map((e) => <tr key={e.id}><td>{e.appId}</td><td>{e.state}</td><td>{e.planCode}</td><td>v{e.version}</td><td className="text-xs">{e.features.map((f) => f.key).join(", ")} {Object.entries(e.limits).map(([k, v]) => `${k}=${v.value ?? "unlimited"}(${v.mode})`).join(" ")}</td></tr>)}</tbody></table>
         <h3 className="mt-4 text-sm font-semibold">Overrides</h3>
-        <ul className="text-sm">{overrides.map((o) => <li key={o.id}>{o.appId}: {o.forceState ?? ""} {o.features.join(", ")} ({o.reason}){o.expiresAt ? ` until ${o.expiresAt.toISOString().slice(0, 10)}` : ""}
+        <ul className="text-sm">{overrides.map((o) => <li key={o.id}>{o.appId}: {o.forceState ?? ""} {o.features.join(", ")} {Object.entries(o.limits).map(([k, v]) => `${k}=${v.value ?? "unlimited"}`).join(", ")} ({o.reason}){o.expiresAt ? ` until ${o.expiresAt.toISOString().slice(0, 10)}` : ""}
           <form action={orgAdminAction} className="inline"><input type="hidden" name="organizationId" value={id} /><input type="hidden" name="op" value="unoverride" /><input type="hidden" name="id" value={o.id} /><button className="ml-2 underline">Remove</button></form></li>)}</ul>
-        <form action={orgAdminAction} className="mt-2 grid gap-2 sm:grid-cols-6">
+        <form action={orgAdminAction} className="mt-2 grid gap-2 sm:grid-cols-7">
           <input type="hidden" name="organizationId" value={id} /><input type="hidden" name="op" value="override" />
-          <input className="input" name="appId" placeholder="app (ledger)" required /><input className="input" name="features" placeholder="features, comma separated" />
+          <input className="input" name="appId" placeholder="app (ledger)" required /><input className="input" name="features" placeholder="features, comma separated" /><input className="input" name="limits" placeholder="limits, e.g. mailboxes=5" aria-label="Limits" />
           <select className="input" name="forceState" aria-label="Force state"><option value="">No state change</option><option value="ACTIVE">ACTIVE</option><option value="READ_ONLY">READ_ONLY</option><option value="OFF">OFF</option></select>
           <input className="input" type="date" name="expiresAt" aria-label="Expires" /><input className="input" name="reason" placeholder="Reason" required /><button className="btn-secondary">Add override</button>
         </form>

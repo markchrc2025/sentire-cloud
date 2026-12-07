@@ -70,9 +70,20 @@ async function queue(instanceId: string, organizationId: string, kind: "PROVISIO
 
 /** UC-04 step 7: a paid subscription gets an instance (activity 5.3). */
 export async function onActivated(organizationId: string, subscriptionId: string) {
-  const [row] = await db().select({ appId: products.appId }).from(subscriptions).innerJoin(products, eq(products.id, subscriptions.productId)).where(eq(subscriptions.id, subscriptionId));
+  const [row] = await db().select({ appId: products.appId, sharedSite: products.sharedSite }).from(subscriptions).innerJoin(products, eq(products.id, subscriptions.productId)).where(eq(subscriptions.id, subscriptionId));
   if (!row) return;
   let inst = await instanceFor(organizationId, row.appId);
+  if (row.sharedSite) {
+    // One shared site (MailTide): nothing to set up, so the app is ready at once. No "is ready" email; the paid statement already told the Owner.
+    const [app] = await db().select().from(apps).where(eq(apps.appId, row.appId));
+    const baseUrl = app!.baseUrl.replace(/\/$/, "");
+    if (inst?.status === "ACTIVE" && inst.baseUrl === baseUrl) return;
+    if (!inst) inst = (await db().insert(instances).values({ organizationId, appId: row.appId, status: "ACTIVE", baseUrl }).returning())[0] ?? null;
+    else await db().update(instances).set({ status: "ACTIVE", baseUrl }).where(eq(instances.id, inst.id));
+    await audit({ organizationId, actorKind: "system", action: "instance.ready", entity: "instance", entityId: inst!.id, after: { baseUrl, sharedSite: true } });
+    await publish("account.instance.ready", organizationId, { appId: row.appId, baseUrl });
+    return;
+  }
   if (!inst) inst = (await db().insert(instances).values({ organizationId, appId: row.appId }).returning())[0] ?? null;
   else if (inst.status === "EXPORTED" || inst.status === "EXPORTING") {
     // UC-12 1a: reactivated before deletion: data untouched.
@@ -86,8 +97,10 @@ export async function onActivated(organizationId: string, subscriptionId: string
 
 /** UC-12: cancelled subscription: export now, delete after 30 days unless reactivated. */
 export async function onCancelled(organizationId: string, subscriptionId: string) {
-  const [row] = await db().select({ appId: products.appId }).from(subscriptions).innerJoin(products, eq(products.id, subscriptions.productId)).where(eq(subscriptions.id, subscriptionId));
+  const [row] = await db().select({ appId: products.appId, sharedSite: products.sharedSite }).from(subscriptions).innerJoin(products, eq(products.id, subscriptions.productId)).where(eq(subscriptions.id, subscriptionId));
   if (!row) return;
+  // A shared site (MailTide) is never exported or deleted from here: the app falls back to its free limits and keeps the data.
+  if (row.sharedSite) return;
   const inst = await instanceFor(organizationId, row.appId);
   if (!inst || inst.status === "DELETED") return;
   await db().update(instances).set({ status: "EXPORTING" }).where(eq(instances.id, inst.id));

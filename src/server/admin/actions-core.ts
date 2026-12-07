@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client";
-import { addOns, apps, entitlementOverrides, prices, products, sellerProfiles, subscriptions } from "../db/schema";
+import { addOns, apps, entitlementOverrides, prices, products, sellerProfiles, subscriptions, type EntLimit } from "../db/schema";
+import { billingAsOf } from "../billing/daily";
 import { audit } from "../audit";
 import { encrypt, randomToken } from "@/lib/crypto";
 import { refreshEntitlement } from "../entitlements/compute";
@@ -12,11 +13,32 @@ export async function extendGrace(staffId: string, subscriptionId: string, until
   await audit({ organizationId: s!.organizationId, actorId: staffId, actorKind: "staff", action: "subscription.grace_extended", entity: "subscription", entityId: subscriptionId, after: { until, reason } });
 }
 
-export async function addOverride(staffId: string, input: { organizationId: string; appId: string; features: string[]; forceState: "ACTIVE" | "READ_ONLY" | "OFF" | null; reason: string; expiresAt: Date | null }) {
+export async function addOverride(staffId: string, input: { organizationId: string; appId: string; features: string[]; forceState: "ACTIVE" | "READ_ONLY" | "OFF" | null; reason: string; expiresAt: Date | null; limits?: Record<string, EntLimit> }) {
   if (!input.reason.trim()) throw new Error("A reason is required.");
   const [o] = await db().insert(entitlementOverrides).values({ ...input, createdBy: staffId }).returning();
   await audit({ organizationId: input.organizationId, actorId: staffId, actorKind: "staff", action: "entitlement.override_added", entity: "entitlement_override", entityId: o!.id, after: input });
   await refreshEntitlement(input.organizationId, input.appId);
+}
+
+/** "mailboxes=5, storage_gb_per_mailbox=10" becomes hard limits; "unlimited" means no limit. */
+export function parseOverrideLimits(text: string): Record<string, EntLimit> {
+  const out: Record<string, EntLimit> = {};
+  for (const part of text.split(",").map((x) => x.trim()).filter(Boolean)) {
+    const m = /^([a-z][a-z0-9_.]*)\s*=\s*(\d+|unlimited)$/i.exec(part);
+    if (!m) throw new Error(`Write each limit as key=number, for example mailboxes=5. Could not read "${part}".`);
+    out[m[1]!] = { value: m[2]!.toLowerCase() === "unlimited" ? null : Number(m[2]), mode: "HARD" };
+  }
+  return out;
+}
+
+/** Staging only: move one subscription to the state it would reach on a later date. */
+export async function advanceBilling(staffId: string, subscriptionId: string, asOf: string) {
+  const [s] = await db().select().from(subscriptions).where(eq(subscriptions.id, subscriptionId));
+  if (!s) throw new Error("Subscription not found.");
+  await billingAsOf(subscriptionId, asOf);
+  const [after] = await db().select().from(subscriptions).where(eq(subscriptions.id, subscriptionId));
+  await audit({ organizationId: s.organizationId, actorId: staffId, actorKind: "staff", action: "subscription.time_travel", entity: "subscription", entityId: subscriptionId, before: { status: s.status }, after: { asOf, status: after!.status } });
+  return after!;
 }
 
 export async function removeOverride(staffId: string, id: string) {

@@ -2,7 +2,7 @@ import { shared } from "../shared";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { randomToken, sha256 } from "@/lib/crypto";
-import { db } from "../db/client";
+import { db, type DBorTx } from "../db/client";
 import { appAccess, invitations, memberships, organizations, users } from "../db/schema";
 import { inOrg, type OrgContext } from "../db/dal";
 import { audit } from "../audit";
@@ -13,6 +13,12 @@ import { templates } from "../mail/templates";
 import { FormError, findUserByEmail } from "./service";
 
 export type OrgRole = "OWNER" | "ADMIN" | "BILLING" | "MEMBER";
+
+/** Email and name for member events, so apps that key people by email (MailTide) can match them. */
+async function who(userId: string, tx: DBorTx = db()) {
+  const [u] = await tx.select({ email: users.email, name: users.name }).from(users).where(eq(users.id, userId));
+  return { email: u?.email ?? null, name: u?.name ?? null };
+}
 
 export const orgProfileSchema = z.object({
   registeredName: z.string().trim().min(2, "Enter the registered name."),
@@ -63,7 +69,7 @@ export async function createOrganization(userId: string, input: OrgProfile, appI
     if (appIds.length) await tx.insert(appAccess).values(appIds.map((appId) => ({ organizationId: org!.id, membershipId: m!.id, appId })));
     await audit({ organizationId: org!.id, actorId: userId, action: "organization.created", entity: "organization", entityId: org!.id, after: org, ip }, tx);
     await publish("account.organization.created", org!.id, { organizationId: org!.id, registeredName: org!.registeredName, tin: formatTin(org!.tin, org!.branchCode), vatStatus: org!.vatStatus }, tx);
-    await publish("account.member.added", org!.id, { organizationId: org!.id, userId, role: "OWNER", appIds }, tx);
+    await publish("account.member.added", org!.id, { organizationId: org!.id, userId, ...(await who(userId, tx)), role: "OWNER", appIds }, tx);
     return org!;
   });
 }
@@ -218,7 +224,7 @@ export async function acceptInvitation(token: string, user: { id: string; email:
     if (inv.appIds.length) await tx.insert(appAccess).values(inv.appIds.map((appId) => ({ organizationId: inv.organizationId, membershipId: m!.id, appId })));
     await tx.update(invitations).set({ status: "ACCEPTED", acceptedBy: user.id }).where(eq(invitations.id, inv.id));
     await audit({ organizationId: inv.organizationId, actorId: user.id, action: "member.joined", entity: "membership", entityId: m!.id, after: { role: inv.role, appIds: inv.appIds } }, tx);
-    await publish("account.member.added", inv.organizationId, { organizationId: inv.organizationId, userId: user.id, role: inv.role, appIds: inv.appIds }, tx);
+    await publish("account.member.added", inv.organizationId, { organizationId: inv.organizationId, userId: user.id, ...(await who(user.id, tx)), role: inv.role, appIds: inv.appIds }, tx);
     return { organizationId: inv.organizationId };
   });
 }
@@ -246,7 +252,7 @@ export async function changeRole(ctx: OrgContext, membershipId: string, role: Or
   await db().transaction(async (tx) => {
     await tx.update(memberships).set({ role }).where(eq(memberships.id, m.id));
     await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "member.role_changed", entity: "membership", entityId: m.id, before: { role: m.role }, after: { role }, ip: ctx.ip }, tx);
-    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: m.userId, role }, tx);
+    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: m.userId, ...(await who(m.userId, tx)), role }, tx);
   });
 }
 
@@ -262,7 +268,7 @@ export async function setAppAccess(ctx: OrgContext, membershipId: string, appIds
     await tx.delete(appAccess).where(inOrg(ctx, appAccess.organizationId, eq(appAccess.membershipId, m.id)));
     if (appIds.length) await tx.insert(appAccess).values(appIds.map((appId) => ({ organizationId: ctx.organizationId, membershipId: m.id, appId })));
     await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "member.apps_changed", entity: "membership", entityId: m.id, before: { appIds: current }, after: { appIds }, ip: ctx.ip }, tx);
-    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: m.userId, role: m.role, appIds }, tx);
+    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: m.userId, ...(await who(m.userId, tx)), role: m.role, appIds }, tx);
   });
   const removed = current.filter((a) => !appIds.includes(a));
   if (removed.length) await memberAccessHooks.onAccessRemoved(m.userId, ctx.organizationId, removed);
@@ -283,7 +289,7 @@ export async function removeMember(ctx: OrgContext, membershipId: string) {
     await tx.update(memberships).set({ status: "REMOVED" }).where(eq(memberships.id, m.id));
     await tx.delete(appAccess).where(eq(appAccess.membershipId, m.id));
     await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "member.removed", entity: "membership", entityId: m.id, before: { role: m.role }, ip: ctx.ip }, tx);
-    await publish("account.member.removed", ctx.organizationId, { organizationId: ctx.organizationId, userId: m.userId }, tx);
+    await publish("account.member.removed", ctx.organizationId, { organizationId: ctx.organizationId, userId: m.userId, ...(await who(m.userId, tx)) }, tx);
   });
   await memberAccessHooks.onAccessRemoved(m.userId, ctx.organizationId, "all");
 }
@@ -297,8 +303,8 @@ export async function transferOwnership(ctx: OrgContext, toMembershipId: string)
     await tx.update(memberships).set({ role: "OWNER" }).where(eq(memberships.id, target.id));
     await tx.update(memberships).set({ role: "ADMIN" }).where(eq(memberships.id, me.id));
     await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "organization.ownership_transferred", entity: "membership", entityId: target.id, before: { from: me.userId }, after: { to: target.userId }, ip: ctx.ip }, tx);
-    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: target.userId, role: "OWNER" }, tx);
-    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: me.userId, role: "ADMIN" }, tx);
+    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: target.userId, ...(await who(target.userId, tx)), role: "OWNER" }, tx);
+    await publish("account.member.updated", ctx.organizationId, { organizationId: ctx.organizationId, userId: me.userId, ...(await who(me.userId, tx)), role: "ADMIN" }, tx);
   });
 }
 
@@ -318,7 +324,7 @@ export async function leaveOrganization(ctx: OrgContext) {
   if (me.role === "OWNER" && (await ownerCount(ctx)) <= 1) throw new FormError("You are the only Owner. Transfer ownership before leaving.");
   await db().update(memberships).set({ status: "REMOVED" }).where(eq(memberships.id, me.id));
   await audit({ organizationId: ctx.organizationId, actorId: ctx.actorId, action: "member.left", entity: "membership", entityId: me.id, ip: ctx.ip });
-  await publish("account.member.removed", ctx.organizationId, { organizationId: ctx.organizationId, userId: me.userId });
+  await publish("account.member.removed", ctx.organizationId, { organizationId: ctx.organizationId, userId: me.userId, ...(await who(me.userId)) });
   await memberAccessHooks.onAccessRemoved(me.userId, ctx.organizationId, "all");
 }
 

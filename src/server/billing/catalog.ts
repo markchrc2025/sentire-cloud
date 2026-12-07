@@ -39,7 +39,7 @@ export const MAIL_STARTER = {
 async function seedMail(sellerId: string) {
   await db()
     .insert(products)
-    .values({ code: "mail", name: "MailTide", appId: "mail", sellerProfileId: sellerId, freeWithoutSubscription: true, description: "Business email on your own domain, with calendar and contacts." })
+    .values({ code: "mail", name: "MailTide", appId: "mail", sellerProfileId: sellerId, freeWithoutSubscription: true, sharedSite: true, description: "Business email on your own domain, with calendar and contacts." })
     .onConflictDoNothing();
   const [mail] = await db().select().from(products).where(eq(products.code, "mail"));
   for (const f of MAIL_STARTER.features) await db().insert(features).values({ ...f, productCode: "mail" }).onConflictDoNothing();
